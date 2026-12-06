@@ -4,9 +4,12 @@ import os
 import sys
 import uuid
 import unittest
+import zipfile
+from email.message import Message
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import numpy as np
 import soundfile as sf
@@ -15,6 +18,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.routes import studio
+from api.services.studio_exports import export_stem
 from api.services.studio_history import StudioLibrary
 
 
@@ -42,8 +46,8 @@ class HistoryTests(unittest.TestCase):
         sf.write(data, .21*np.sin(2*np.pi*381*t), 24000, format="WAV", subtype="PCM_24")
         self.wav = data.getvalue()
 
-    def upload(self, client=None):
-        res = (client or self.client).post(self.base + "/tracks", files={"file": ("곡.wav", self.wav, "audio/wav")})
+    def upload(self, client=None, name="곡.wav"):
+        res = (client or self.client).post(self.base + "/tracks", files={"file": (name, self.wav, "audio/wav")})
         self.assertEqual(res.status_code, 201, res.text)
         return res.json()["id"]
 
@@ -58,6 +62,7 @@ class HistoryTests(unittest.TestCase):
         row, = other_instance.list("local")
         self.assertEqual((row["name"], len(row["versions"])), ("곡", 2))
         version = next(v for v in row["versions"] if v["recipe"]["clarity"] == 70)
+        self.assertEqual(first.headers["X-Studio-Version"], version["id"])
         download = self.history + "/" + key + "/versions/" + version["id"]
         self.assertEqual(self.client.get(download).content, first.content)
         folder = self.library.home("local") / key
@@ -68,16 +73,115 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.client.get(download).status_code, 404)
         self.assertFalse((folder / "versions" / version["id"]).exists())
         self.assertTrue((folder / "source.wav").exists())
-        self.assertEqual(self.client.post(url + "?archive_only=true", json={}).status_code, 204)
-        self.assertEqual(self.client.post(url + "?archive_only=true", json={}).status_code, 204)
+        archived = self.client.post(url + "?archive_only=true", json={})
+        cached = self.client.post(url + "?archive_only=true", json={})
+        self.assertEqual((archived.status_code, cached.status_code), (204, 204))
         final, = self.library.list("local")
         self.assertEqual(len(final["versions"]), 2)
         dry = next(v for v in final["versions"] if not any(v["recipe"].values()))
-        self.assertEqual(self.client.get(self.history + "/" + key + "/versions/" + dry["id"]).content,
+        dry_version = archived.headers["X-Studio-Version"]
+        self.assertEqual(dry_version, dry["id"])
+        self.assertEqual(cached.headers["X-Studio-Version"], dry_version)
+        self.assertEqual(self.client.get(self.history + "/" + key + "/versions/" + dry_version).content,
                          self.client.post(url, json={}).content)
         self.assertEqual(self.client.post(self.history + "/delete", json={"ids": [key]}).json()["deleted"], [key])
         self.assertFalse(folder.exists())
         self.assertEqual(self.client.get(self.base + "/tracks/" + key + "/audio").status_code, 404)
+
+    def test_mp3_download_uses_the_selected_master_and_preserves_the_wav(self):
+        key = self.upload()
+        render = self.base + "/tracks/" + key + "/render"
+        archived = self.client.post(render + "?archive_only=true", json={"clarity": 100}).raise_for_status()
+        version = archived.headers["X-Studio-Version"]
+        self.client.post(render + "?archive_only=true", json={}).raise_for_status()
+        url = self.history + "/" + key + "/versions/" + version
+        wav = self.client.get(url).raise_for_status().content
+        response = self.client.get(url, params={"format": "mp3"}).raise_for_status()
+
+        self.assertEqual(response.headers["content-type"], "audio/mpeg")
+        attachment = Message()
+        attachment["Content-Disposition"] = response.headers["content-disposition"]
+        self.assertEqual(attachment.get_content_disposition(), "attachment")
+        self.assertEqual(attachment.get_filename(), "곡.mp3")
+        with sf.SoundFile(io.BytesIO(response.content)) as mp3:
+            self.assertEqual((mp3.subtype, mp3.channels), ("MPEG_LAYER_III", 1))
+            self.assertAlmostEqual(mp3.frames / mp3.samplerate, 1., delta=.08)
+            mp3.seek(mp3.samplerate // 4)
+            middle = mp3.read(mp3.samplerate // 2)
+        master, rate = sf.read(io.BytesIO(wav))
+        # The later bypass version is measurably louder at the fixture's tone.
+        expected_rms = np.sqrt(np.mean(master[rate // 4:3 * rate // 4] ** 2))
+        self.assertAlmostEqual(np.sqrt(np.mean(middle ** 2)), expected_rms, delta=.08 * expected_rms)
+        self.assertEqual(self.client.get(url).raise_for_status().content, wav)
+        self.assertEqual(self.client.get(url, params={"format": "ogg"}).status_code, 422)
+        with TestClient(self.app) as other:
+            self.upload(other)
+            self.assertEqual(other.get(url, params={"format": "mp3"}).status_code, 404)
+        self.client.delete(url).raise_for_status()
+        self.assertEqual(self.client.get(url, params={"format": "mp3"}).status_code, 404)
+
+    def test_export_stems_are_portable_and_mark_parenthesised_titles(self):
+        suffix = "_beside"
+        self.assertEqual(export_stem("(메모) （다른 메모）"), "track" + suffix)
+        self.assertEqual(export_stem("앞 （a(b)c） 중간 (다) 끝"), "앞 중간 끝" + suffix)
+        self.assertEqual(export_stem("）앞 (버전) 중간（메모"), "앞 중간메모" + suffix)
+        self.assertEqual(export_stem("가"), "가")
+        self.assertEqual(export_stem("가 - AIsoundFix"), "가")
+        self.assertEqual(export_stem("가 (1) - aisoundfix"), "가" + suffix)
+        self.assertEqual(export_stem("CON"), "_CON")
+        self.assertEqual(export_stem("CON.txt (1)"), "_CON.txt" + suffix)
+        self.assertEqual(export_stem("...a/../b\\c:*?(1)"), "a-..-b-c---" + suffix)
+        self.assertLessEqual(len((export_stem("한글" * 150 + "(1)") + "_2.mp3").encode()), 255)
+
+    def test_zip_and_individual_exports_share_names_and_audio(self):
+        items = []
+        for title in ("노래 (1)（원본）", "가", "가"):
+            key = self.upload(name=title + ".wav")
+            render = self.base + "/tracks/" + key + "/render"
+            ready = self.client.post(render, json={}).raise_for_status()
+            saved = self.client.post(render + "?archive_only=true", json={}).raise_for_status()
+            self.assertEqual(ready.headers["X-Studio-Export-Name"], saved.headers["X-Studio-Export-Name"])
+            items.append({"track_id": key, "version": saved.headers["X-Studio-Version"]})
+        stem = "노래_beside"
+        names = [stem, "가", "가_2"]
+        first = items[0]
+        first_url = self.history + "/" + first["track_id"] + "/versions/" + first["version"]
+        with patch("tempfile.tempdir", str(self.root)):
+            for fmt in ("wav", "mp3"):
+                single = self.client.get(first_url, params={"format": fmt}).raise_for_status()
+                self.assertEqual(unquote(single.headers["X-Studio-Export-Name"]), stem)
+                attachment = Message()
+                attachment["Content-Disposition"] = single.headers["Content-Disposition"]
+                self.assertEqual(attachment.get_filename(), stem + "." + fmt)
+                bundle = self.client.post(self.base + "/exports/zip", json={"format": fmt, "items": items}).raise_for_status()
+                self.assertEqual(bundle.headers["content-type"], "application/zip")
+                with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+                    expected = [name + "." + fmt for name in names]
+                    self.assertEqual(archive.namelist(), expected)
+                    self.assertEqual(archive.read(expected[0]), single.content)
+                    self.assertIsNone(archive.testzip())
+            self.assertEqual(list(self.root.glob("aisoundfix-export-*")), [])
+
+    def test_zip_validates_the_workspace_and_cleans_up_partial_exports(self):
+        key = self.upload()
+        render = self.base + "/tracks/" + key + "/render?archive_only=true"
+        version = self.client.post(render, json={}).raise_for_status().headers["X-Studio-Version"]
+        first = {"track_id": key, "version": version}
+        missing = {"track_id": key, "version": "0" * 64}
+        remote = TestClient(self.app)
+        self.upload(remote)
+        url = self.base + "/exports/zip"
+        with patch("tempfile.tempdir", str(self.root)):
+            for client, items in ((self.client, [first, missing]), (remote, [first])):
+                failed = client.post(url, json={"format": "mp3", "items": items})
+                self.assertEqual(failed.status_code, 404)
+                self.assertEqual(failed.headers["X-Studio-Failed-Track"], items[-1]["track_id"])
+                self.assertEqual(failed.headers["X-Studio-Failed-Version"], items[-1]["version"])
+            self.assertEqual(list(self.root.glob("aisoundfix-export-*")), [])
+        for invalid in ({"format": "wav", "items": []}, {"format": "ogg", "items": [first]},
+                        {"format": "wav", "items": [first, first]},
+                        {"format": "wav", "items": [{**first, "version": "../master.wav"}]}):
+            self.assertEqual(self.client.post(url, json=invalid).status_code, 422)
 
     def test_library_example_prefers_local_music_and_reuses_cached_track(self):
         music = self.root / "테스트 곡.wav"

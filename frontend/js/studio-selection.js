@@ -22,9 +22,9 @@ export function setupSelection({duration, select, seek, message}) {
       input.max=available?String(duration()):'';
       input.disabled=!available;
     }
-    startInput.value=range?.start ?? (available?0:'');
-    endInput.value=range?.end ?? (available?duration():'');
-    byId('region-select').disabled=!available;
+    const shown=time=>Number(time.toFixed(2));
+    startInput.value=range ? shown(range.start) : (available?0:'');
+    endInput.value=range ? shown(range.end) : (available?shown(duration()):'');
     byId('region-clear').disabled=!available || !range;
   }
   wave.addEventListener('pointerdown',event=>{
@@ -47,7 +47,8 @@ export function setupSelection({duration, select, seek, message}) {
     else select(ordered(start,end));
   });
   wave.addEventListener('lostpointercapture',()=>{if(drag){drag=null; show(currentMarker)}});
-  byId('region-select').onclick=()=>{
+  // Typing a time selects the range right away; no separate confirm button.
+  startInput.onchange=endInput.onchange=()=>{
     const start=startInput.valueAsNumber, end=endInput.valueAsNumber;
     if(!Number.isFinite(start) || !Number.isFinite(end) || start<0 || end<=start || end>duration()) {
       message('0초부터 곡 끝 사이에서 시작보다 늦은 끝 시간을 입력하세요.');

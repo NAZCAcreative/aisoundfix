@@ -36,7 +36,7 @@ export function setupHistory({request,openTrack,removed,describeRecipe}) {
     const size=version?version.bytes:items.reduce((total,row)=>total+row.bytes,0);
     $('confirm-title').textContent=title;
     $('confirm-detail').textContent=version?
-      label+'의 선택한 WAV 보정본과 설정('+bytes(size)+')을 삭제합니다.':
+      label+'의 선택한 보정본과 설정('+bytes(size)+')을 삭제합니다.':
       label+'의 원본 사본, 보정본, 스템과 중간 파일('+bytes(size)+')을 스튜디오 저장소에서 삭제합니다. 이미 내려받은 파일은 다운로드 폴더에서 관리하세요.';
     confirm.showModal();
     $('confirm-cancel').focus();
@@ -69,13 +69,18 @@ export function setupHistory({request,openTrack,removed,describeRecipe}) {
     actions.append(open);
     const prefix=base+'/'+row.id;
     if(row.versions.length) {
-      const save=element('a','WAV 받기');
-      const target=()=>{save.href=prefix+'/versions/'+select.value};
-      save.download='';target();
-      select.onchange=()=>{choices.set(row.id,select.value);target()};
+      const wav=element('a','WAV 받기'), mp3=element('a','MP3 받기');
+      wav.download=mp3.download='';
+      function updateLinks() {
+        const version=prefix+'/versions/'+select.value;
+        wav.href=version;
+        mp3.href=version+'?format=mp3';
+      }
+      updateLinks();
+      select.onchange=()=>{choices.set(row.id,select.value);updateLinks()};
       const remove=element('button','버전 삭제','history-danger');
       remove.onclick=()=>ask([row],selected());
-      actions.append(save,remove);
+      actions.append(wav,mp3,remove);
     }
     for(const [part,format] of Object.entries(row.files)) {
       const link=element('a',({previous:'이전 결과',vocals:'보컬',instrumental:'반주'})[part]+' '+format);

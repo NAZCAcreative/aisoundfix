@@ -10,22 +10,25 @@ import subprocess
 import tempfile
 import threading
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
 import numpy as np
 import soundfile as sf
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from filelock import Timeout
 
 from common.config import Config, BASE_DIR
+from ..services.studio_exports import export_stem, unique_filename
 from ..services.studio_history import StudioLibrary, direct_directory, erase, file_ok, read_json, version_id, VERSION
 from worker.pipeline.studio import decode_file, measurements, peak_db, render_audio, separate_audio
 from worker.pipeline.stages.band_repair import spectral_edge
+from worker.pipeline.stages.encode import encode_master_mp3
 from worker.pipeline.stages.peak_repair import prepare_peak_repair
 from worker.pipeline.stages.pcm24 import write_pcm24
 
@@ -59,6 +62,8 @@ class Recipe(BaseModel):
     fullness: int = Field(default=0, ge=0, le=100)
     bits: Literal[0, 8, 12, 16, 24] = 0
     dither: bool = False
+    vocal: bool = False
+    lufs: Literal[0, -9, -11, -14, -16, -23] = 0
     region: TimeRange | None = None
     output: Literal["mix", "vocals"] = "mix"
 
@@ -102,7 +107,7 @@ class LeasedFile(FileResponse):
             await self.lease.release()
 
 
-async def send_file(request, key, select):
+async def send_file(request, key, select, media_type=None):
     scope = request_scope(request)
     lease = library.lock(scope, key, asynchronous=True)
     await lease.acquire()
@@ -110,7 +115,7 @@ async def send_file(request, key, select):
         path, filename = await run_in_threadpool(lambda: select(entry_for(scope, key)))
         if not path or not file_ok(path):
             raise HTTPException(404, "저장된 파일을 찾을 수 없습니다.")
-        response = LeasedFile(path, filename=filename, headers={"Cache-Control": "private, no-store"})
+        response = LeasedFile(path, filename=filename, media_type=media_type, headers={"Cache-Control": "private, no-store"})
         response.lease = lease
         return response
     except BaseException:
@@ -346,7 +351,7 @@ def render(track_id: uuid.UUID, recipe: Recipe, request: Request, archive_only: 
         settings.pop("output")  # Keep IDs of existing history versions stable.
     if not recipe.bits or not recipe.dither:
         settings.pop("dither")
-    for field in ("fullness", "bits"):
+    for field in ("fullness", "bits", "vocal", "lufs"):  # Absent when off: old version IDs stay valid.
         if not settings[field]:
             settings.pop(field)
     if archive_only and (preview or recipe.output == "vocals"):
@@ -365,13 +370,9 @@ def render(track_id: uuid.UUID, recipe: Recipe, request: Request, archive_only: 
                         recipe.region.start >= recipe.region.end or
                         round(recipe.region.start * stream.samplerate) >= round(recipe.region.end * stream.samplerate)):
                     raise HTTPException(422, "음원 안에서 시작보다 뒤에 있는 끝 지점을 선택하세요.")
-            saved = saved_version(folder, version_id(settings)) if keep else None
-            if saved:
-                if archive_only:
-                    return Response(status_code=204)
-                stats = read_json(saved / "version.json")["stats"]
-                body = (saved / "master.wav").read_bytes()
-            else:
+            version = version_id(settings) if keep else None
+            saved = saved_version(folder, version) if version else None
+            if saved is None:
                 with _render_slots:
                     audio, rate, stats = render_audio(folder, **settings)
                     wav = io.BytesIO()
@@ -379,10 +380,17 @@ def render(track_id: uuid.UUID, recipe: Recipe, request: Request, archive_only: 
                     body = wav.getvalue()
                 if keep:
                     library.save_version(folder, settings, body, stats)
+            elif not archive_only:
+                stats = read_json(saved / "version.json")["stats"]
+                body = (saved / "master.wav").read_bytes()
+            stem = export_stem(info.get("name"))
+            headers = {"X-Studio-Export-Name": quote(stem, safe=""), "Cache-Control": "private, no-store"}
+            if version:
+                headers["X-Studio-Version"] = version
             if archive_only:
-                return Response(status_code=204)
-            return Response(body, media_type="audio/wav",
-                            headers={"X-Audio-Metrics": json.dumps(stats), "Cache-Control": "private, no-store"})
+                return Response(status_code=204, headers=headers)
+            headers["X-Audio-Metrics"] = json.dumps(stats)
+            return Response(body, media_type="audio/wav", headers=headers)
         except HTTPException:
             raise
         except Exception as exc:
@@ -432,16 +440,84 @@ def open_history(track_id: uuid.UUID, request: Request):
         return info
 
 
+def mp3_export_path(format: Literal["wav", "mp3"] = "wav"):
+    if format == "wav":
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="aisoundfix-export-") as tmp:
+        yield Path(tmp) / "master.mp3"
+
+
+def version_file(entry, version, mp3):
+    for folder in entry.tracks:
+        saved = saved_version(folder, version)
+        if saved:
+            stem = export_stem(read_json(folder / "track.json").get("name"))
+            master = saved / "master.wav"
+            if mp3 is None:
+                return master, stem + ".wav"
+            try:
+                with _render_slots:
+                    encode_master_mp3(master, mp3)
+            except (OSError, subprocess.CalledProcessError, sf.LibsndfileError) as exc:
+                logger.exception("MP3 export failed for %s", entry.id)
+                raise HTTPException(500, "MP3를 만들지 못했습니다. 다시 시도하세요.") from exc
+            return mp3, stem + ".mp3"
+    raise HTTPException(404, "보정본을 찾을 수 없습니다.")
+
+
 @router.get("/history/{track_id}/versions/{version}")
-async def download_version(track_id: uuid.UUID, version: str, request: Request):
-    def select(entry):
-        for folder in entry.tracks:
-            saved = saved_version(folder, version)
-            if saved:
-                name = read_json(folder / "track.json").get("name", "track")
-                return saved / "master.wav", name + " - AIsoundFix.wav"
-        raise HTTPException(404, "보정본을 찾을 수 없습니다.")
-    return await send_file(request, track_id.hex, select)
+async def download_version(track_id: uuid.UUID, version: str, request: Request,
+                           mp3: Path | None = Depends(mp3_export_path, scope="request")):
+    response = await send_file(request, track_id.hex, lambda entry: version_file(entry, version, mp3),
+                               media_type="audio/mpeg" if mp3 else None)
+    response.headers["X-Studio-Export-Name"] = quote(Path(response.filename).stem, safe="")
+    return response
+
+
+class ExportItem(BaseModel):
+    track_id: uuid.UUID
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ZipExport(BaseModel):
+    format: Literal["wav", "mp3"]
+    items: list[ExportItem] = Field(min_length=1)
+
+
+def zip_export_directory():
+    with tempfile.TemporaryDirectory(prefix="aisoundfix-export-") as tmp:
+        yield Path(tmp)
+
+
+@router.post("/exports/zip")
+def download_zip(selection: ZipExport, request: Request,
+                 directory: Path = Depends(zip_export_directory, scope="request")):
+    scope = request_scope(request)
+    if len({(item.track_id, item.version) for item in selection.items}) != len(selection.items):
+        raise HTTPException(422, "같은 보정본을 ZIP 목록에 두 번 넣을 수 없습니다.")
+    bundle = directory / "AIsoundFix.zip"
+    mp3 = directory / "master.mp3" if selection.format == "mp3" else None
+    used = set()
+    try:
+        with zipfile.ZipFile(bundle, "x") as archive:
+            for index, item in enumerate(selection.items, 1):
+                key = item.track_id.hex
+                try:
+                    with library.lock(scope, key):
+                        source, filename = version_file(entry_for(scope, key), item.version, mp3)
+                        archive.write(source, unique_filename(filename, used))
+                except HTTPException as exc:
+                    raise HTTPException(exc.status_code, f"{index}번째 음원: {exc.detail}", headers={
+                        "X-Studio-Failed-Track": key, "X-Studio-Failed-Version": item.version,
+                    }) from exc
+                if mp3:
+                    mp3.unlink()
+    except (OSError, zipfile.LargeZipFile) as exc:
+        logger.exception("ZIP export failed")
+        raise HTTPException(500, "ZIP 파일을 만들지 못했습니다. 다시 시도하세요.") from exc
+    return FileResponse(bundle, filename=bundle.name, media_type="application/zip",
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/history/{track_id}/files/{part}")

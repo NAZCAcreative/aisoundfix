@@ -1,39 +1,49 @@
-import { StudioPlayer, hasSignalChange } from './studio-player.js?v=20261125-tone';
-import { paintIcons, filterGraph, envelope, drawWave } from './studio-visuals.js?v=20261122-history';
-import { setupHistory } from './studio-history.js?v=20261122-history2';
+import { StudioPlayer, hasSignalChange } from './studio-player.js?v=20261207-master';
+import { paintIcons, filterGraph, envelope, drawWave } from './studio-visuals.js?v=20261207-flow';
+import { setupHistory } from './studio-history.js?v=20261206-mp3';
 import { setupStemPair } from './studio-stems.js';
-import { setupSelection } from './studio-selection.js';
-import { setupToneControls, toneNames } from './studio-tone-controls.js';
+import { setupSelection } from './studio-selection.js?v=20261207-flow2';
+import { setupBatch, audioFileError, uploadOptions } from './studio-batch.js?v=20261206-autosave';
+import { setupPresetControls } from './studio-preset-controls.js?v=20261207-master';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
-const restorationFilters = [
-  { key:'clarity', name:'선명도 EQ', type:'PRESENCE EQ', description:'뭉친 저중역을 정리하고 멜로디의 윤곽을 살립니다.', value:36 },
-  { key:'deess', name:'치찰음 완화', type:'DE-ESSER', description:'튀는 ㅅ 발음과 거친 심벌의 고역을 눌러줍니다.', value:35 },
-  { key:'width', name:'공간 확장', type:'MID / SIDE', description:'중앙의 소리를 유지하며 좌우 공간을 넓힙니다.', value:45 },
-  { key:'restore', name:'AI 압축 복원', type:'APOLLO AI', description:'AI가 압축으로 손상된 소리의 디테일을 추정해 보완합니다.', value:55 }
+// Every effect is one card with one switch and one slider. Turning a card on
+// changes the B side right away; there is no separate preview/apply step.
+const filters = [
+  { key:'clarity', group:'main', name:'선명도', type:'소리가 먹먹할 때', description:'뭉친 저중역을 정리하고 멜로디의 윤곽을 살립니다.', value:36 },
+  { key:'deess', group:'main', name:'치찰음 완화', type:'ㅅ 소리가 튈 때', description:'튀는 ㅅ 발음과 거친 심벌의 고역을 눌러줍니다.', value:35 },
+  { key:'fullness', group:'main', name:'풍성함', type:'소리가 얇을 때', description:'낮은 음역을 올려 베이스와 킥을 두껍게 합니다.', value:65 },
+  { key:'width', group:'main', name:'입체감', type:'소리가 좁을 때', description:'중앙의 소리는 유지하고 좌우 공간을 넓힙니다.', value:65 },
+  { key:'restore', group:'main', name:'AI 압축 복원', type:'저음질 MP3일 때', description:'AI가 압축으로 손상된 소리의 디테일을 추정해 보완합니다.', value:55 },
+  { key:'velvet', group:'lab', name:'벨벳 룸', type:'잔향', description:'스네어와 보컬 뒤로 부풀었다가 어두워지는 잔향을 펼칩니다.', value:68 },
+  { key:'bass', group:'lab', name:'고스트 베이스', type:'가상 저음', description:'저음에 배음을 더해 작은 스피커에서도 베이스 라인이 들리게 합니다.', value:72 },
+  { key:'rhythm', group:'lab', name:'리듬 포커스', type:'타격감', description:'길게 울리는 음을 뒤로 보내고 킥과 스네어의 타격을 앞으로 꺼냅니다.', value:78 }
 ];
-const labFilters = [
-  { key:'velvet', name:'벨벳 룸', type:'DARK VELVET NOISE', description:'스네어와 보컬 뒤로 부풀었다가 어두워지는 잔향을 펼칩니다.', value:68 },
-  { key:'bass', name:'고스트 베이스', type:'VIRTUAL BASS', description:'저음에 배음을 더해 작은 스피커에서도 베이스 라인을 따라가기 쉽게 합니다.', value:72 },
-  { key:'rhythm', name:'리듬 포커스', type:'MEDIAN HPSS', description:'길게 울리는 음을 뒤로 보내고 킥과 스네어의 타격을 앞으로 꺼냅니다.', value:78 }
-];
-const filters = [...restorationFilters, ...labFilters];
+const labFilters = filters.filter(f=>f.group==='lab');
+const liveKeys = ['fullness','width'];
+const recommended = {bits:24,width:73,clarity:36,deess:35};
 const repairKinds = ['peaks','band'];
 const repairNames = {peaks:'잘린 피크 복원',band:'고역 복원'};
 const player = new StudioPlayer(refreshTransport);
 const state = Object.fromEntries(filters.map(f=>[f.key,{enabled:false,value:f.value}]));
+const quant = {bits:0,dither:false,last:16};
+// Whole-track stages: the vocal is replaced, loudness is set on the final mix.
+let vocalEnhance=false, loudnessTarget=0;
 const nodes = {};
 let track=null, loading=false, loadSerial=0, loadRequest=null;
+let trackFile=null;
 let requestedTrackName='';
 let requestedTrackId=null;
 let requestedVersion=null;
 let renderedKey='', master=null, renderTimer=0, activeRender=null, preferred='processed';
+let savingFormat='';
 let renderFailed=false;
 let stemRequest=null, stemLinks=null;
 let repairEnabled=false;
-let selectedRange=null, appliedRange=null, trial=null;
-let committedTone={};
+// selectedRange is what loops in the player. It limits the effects only while
+// the "이 구간만" scope is chosen; appliedRange is the range the output uses.
+let selectedRange=null, appliedRange=null, scopeRegion=false;
 const selection=setupSelection({
   duration:()=>track?.duration || 0, select:selectRange, message,
   seek(time) {player.seek(time)}
@@ -48,20 +58,48 @@ function cueTime(seconds) {
   return timestamp(ticks/100)+(fraction?'.'+String(fraction).padStart(2,'0').replace(/0$/,''):'');
 }
 const keyOf = recipe => JSON.stringify(recipe);
+function setText(id,text) {
+  const node=$(id);
+  if(node.textContent!==text) node.textContent=text;
+}
+function exportName(response) {
+  const encoded=response.headers.get('X-Studio-Export-Name');
+  return encoded ? decodeURIComponent(encoded) : null;
+}
+function mono() {return (track?.vocalChannels ?? track?.channels)===1}
 function recipe() {
-  const manual=Object.fromEntries(filters.map(({key})=>[key,state[key].enabled ? state[key].value : 0]));
-  const settings={repair:repairEnabled,...manual,...committedTone};
+  const settings={repair:repairEnabled};
+  for(const {key} of filters) {
+    const amount=state[key].enabled ? state[key].value : 0;
+    if(amount || key!=='fullness') settings[key]=amount;
+  }
+  if(quant.bits) {
+    settings.bits=quant.bits;
+    if(quant.dither) settings.dither=true;
+  }
+  if(vocalEnhance) settings.vocal=true;
+  if(loudnessTarget) settings.lufs=loudnessTarget;
   if(appliedRange && hasProcessing(settings)) settings.region=appliedRange;
   return settings;
 }
-function hasProcessing(settings=recipe()) {return settings.repair || settings.bits>0 || settings.fullness>0 || filters.some(f=>settings[f.key]>0)}
+function hasProcessing(settings=recipe()) {return settings.repair || settings.bits>0 || !!settings.vocal || !!settings.lufs || filters.some(f=>settings[f.key]>0)}
 function rangeLabel(region) {return region ? cueTime(region.start)+'–'+cueTime(region.end) : '전체 곡'}
 function effectNames(settings=recipe()) {
-  const names=[...toneNames(settings), ...filters.filter(f=>f.key!=='width' && settings[f.key]>0).map(f=>f.name+' '+settings[f.key]+'%')];
-  if(settings.repair) names.unshift(repairNames[track?.analysis?.kind] || '진단 복원');
+  const names=filters.filter(f=>settings[f.key]>0).map(f=>f.name+' '+settings[f.key]+'%');
+  if(settings.vocal) names.unshift('AI 보컬 보정');
+  if(settings.bits) names.push(settings.bits+'비트 양자화'+(settings.dither?' + 디더':''));
+  if(settings.lufs) names.push('음량 −'+(-settings.lufs)+' LUFS');
+  if(settings.repair) names.unshift(repairNames[track?.analysis?.kind] || '자동 복원');
   return names;
 }
+function describeRecipe(settings) {
+  const names=effectNames({...settings,repair:false});
+  if(settings.repair) names.unshift('자동 복원');
+  if(settings.region) names.unshift(rangeLabel(settings.region));
+  return names.join(' + ') || '보정 없음';
+}
 function ready() {return !!track && !!master && renderedKey===keyOf(recipe()) && !loading}
+function canExport() {return !savingFormat && ready()}
 function message(text) {
   const box=$('notice');
   box.querySelector('span').textContent=text || '';
@@ -72,13 +110,17 @@ async function request(url,options={}) {
   if(!res.ok) {
     let detail;
     try {detail=(await res.json()).detail} catch {}
-    throw new Error(typeof detail==='string' ? detail : '요청을 완료하지 못했습니다. 잠시 후 다시 시도하세요.');
+    const error=new Error(typeof detail==='string' ? detail : '요청을 완료하지 못했습니다. 잠시 후 다시 시도하세요.');
+    error.status=res.status;
+    error.failedTrack=res.headers.get('X-Studio-Failed-Track');
+    error.failedVersion=res.headers.get('X-Studio-Failed-Version');
+    throw error;
   }
   return res;
 }
 function engine(online) {
   document.querySelector('.engine').classList.toggle('online',online);
-  $('engine-state').lastElementChild.textContent=online?'연결됨':'연결 안 됨';
+  $('engine-state').lastElementChild.textContent=online?'엔진 연결됨':'엔진 연결 안 됨';
 }
 function iconIn(button,icon) {
   const node=button.querySelector('i');
@@ -97,80 +139,53 @@ function renderStatus(text,activity='',stats=null) {
   meter('lufs',stats?.lufs,'LUFS');meter('peak',stats?.truePeak,'dBTP');
   $('monitor-state').textContent=activity;
   $('monitor-state').hidden=!activity;
-  document.querySelector('.output').classList.toggle('is-busy',Boolean(activity));
+  $('export-bar').classList.toggle('is-busy',Boolean(activity));
 }
 function showMaster() {
   const names=effectNames();
-  const settings=names.length ? '저장 설정 · '+rangeLabel(appliedRange)+' · '+names.join(' + ') :
-    '필터 미적용'+(master.stats.ceilingGain<1?' · 출력 피크 조정':'');
+  const settings=names.length ? rangeLabel(appliedRange)+' · '+names.join(' + ') :
+    '보정 없음 · 원본 그대로 저장됩니다'+(master.stats.ceilingGain<1?' (출력 피크만 조정)':'');
   renderStatus(settings,'',master.stats);
 }
-function diagnosisSummary(kind,manual) {
-  if(loading) return '‘'+requestedTrackName+'’의 복원 가능 여부를 확인하고 있습니다.';
-  if(!track) return requestedTrackName?'음원을 열지 못했습니다. 음원 불러오기로 파일을 다시 선택하세요.':'음원을 불러오면 사용할 수 있는 복원을 표시합니다.';
-  if(!kind) return '이 음원의 자동 복원 결과를 확인할 수 없습니다. 수동 필터로 음색을 조절할 수 있습니다.';
-  let detail;
+function diagnosisSummary(kind) {
+  if(loading) return '‘'+requestedTrackName+'’에서 자동으로 고칠 수 있는 문제를 찾고 있습니다.';
+  if(!track) return requestedTrackName?'음원을 열지 못했습니다. ‘음원 열기’로 파일을 다시 선택하세요.':'음원을 열면 자동으로 고칠 수 있는 문제를 찾습니다.';
   if(kind==='peaks') {
-    const {peakCount,preview}=track.analysis;
-    detail='잘린 피크 '+peakCount.toLocaleString('ko-KR')+'곳을 찾았습니다(채널 합계). '+cueTime(preview.start)+'–'+cueTime(preview.end)+' 구간에서 원본(A)과 보정본(B)을 비교하세요.';
-  } else if(kind==='band') {
-    detail=track.bitrate+' kbps MP3에서 '+(track.analysis.edgeHz/1000).toLocaleString('ko-KR')+' kHz 위의 에너지가 급격히 줄었습니다.';
-  } else {
-    return '자동 검사는 무손실 파일의 잘린 피크와 48 kbps MP3의 고역 손실을 확인합니다. 이 파일에는 권장할 자동 복원이 없습니다. 거슬리는 소리를 골라 효과를 들어보세요.';
+    return '잘려서 평평해진 피크 '+track.analysis.peakCount.toLocaleString('ko-KR')+'곳을 찾았습니다. 켜면 파형의 꼭대기를 복원합니다.';
   }
-  if(!repairEnabled) detail+=' 비교 듣기를 누르면 복원이 켜집니다.';
-  if(manual) detail+=' 켜 둔 필터도 보정본에 함께 적용됩니다.';
-  return detail;
+  if(kind==='band') {
+    return track.bitrate+' kbps MP3에서 '+(track.analysis.edgeHz/1000).toLocaleString('ko-KR')+' kHz 위의 고음이 급격히 줄었습니다. 켜면 높은 음역을 보완합니다.';
+  }
+  return '자동으로 고칠 문제(잘린 피크, 저음질 MP3의 고역 손실)는 찾지 못했습니다. 아래에서 필요한 보정을 직접 켜세요.';
 }
 function drawDiagnosis() {
   const kind=loading ? null : track?.analysis?.kind;
   const eligible=repairKinds.includes(kind);
-  const manual=filters.some(f=>state[f.key].enabled);
-  let inactive='대상 없음';
-  if(loading) inactive='분석 중';
-  else if(!track) inactive=requestedTrackName?'확인 불가':'대기';
-  else if(!kind) inactive='정보 없음';
-  let selection='사용 가능';
-  if(repairEnabled) selection=ready()?'적용됨':'선택됨';
-  for(const method of repairKinds) {
-    const status=$(method+'-status');
-    status.textContent=method===kind ? selection : inactive;
-    status.dataset.state=method===kind ? (repairEnabled?'on':'available') : 'idle';
-  }
-  const summary=diagnosisSummary(kind,manual);
-  if($('diagnosis-detail').textContent!==summary) $('diagnosis-detail').textContent=summary;
-  $('repair-toggle').checked=eligible && repairEnabled;
-  $('repair-toggle').disabled=!eligible;
-  $('recommend').disabled=loading || !track || (!eligible && !manual);
-  const comparing=!!player.region && !selectedRange && !loading, waiting=trial?.source==='repair' && !trial.result;
-  $('recommend').lastElementChild.textContent=waiting?'미리듣기 취소':comparing?'전체 곡 듣기':'복원 비교 듣기';
-  iconIn($('recommend'),waiting?'close':comparing?'music':'play');
+  $('repair-card').dataset.state=eligible ? (repairEnabled?'on':'available') : 'idle';
+  setText('repair-name',eligible?repairNames[kind]:'자동 복원');
+  setText('repair-badge',loading?'분석 중':eligible?(repairEnabled?(ready()?'적용됨':'적용 중'):'추천'):'');
+  setText('diagnosis-detail',diagnosisSummary(kind));
+  const toggle=$('repair-toggle');
+  toggle.hidden=!eligible;
+  toggle.setAttribute('aria-checked',String(eligible && repairEnabled));
+  toggle.setAttribute('aria-label',eligible?repairNames[kind]:'자동 복원');
+  const comparing=!!player.region && !selectedRange;
+  $('recommend').hidden=!eligible || !track.analysis.preview || !!selectedRange;
+  $('recommend').lastElementChild.textContent=comparing?'전체 곡으로 돌아가기':'변화가 큰 구간 듣기';
+  iconIn($('recommend'),comparing?'music':'play');
 }
 function buildFilters() {
   for(const f of filters) {
-    const isLab=labFilters.includes(f);
     const card=document.createElement('article');
     card.className='filter';
     card.dataset.key=f.key;
-    card.innerHTML='<div class="filter-top"><span class="filter-type">'+f.type+'</span><button class="switch" role="switch" aria-label="'+f.name+'" aria-checked="false"></button></div>'+
+    card.innerHTML='<div class="filter-top"><span class="filter-type">'+f.type+'</span><button type="button" class="switch" role="switch" aria-label="'+f.name+'" aria-checked="false"></button></div>'+
       '<h3>'+f.name+'</h3><p>'+f.description+'</p><div class="graph"><canvas aria-hidden="true"></canvas></div>'+
       '<div class="filter-control"><label for="mix-'+f.key+'">강도</label><input id="mix-'+f.key+'" type="range" min="0" max="100" value="0" aria-label="'+f.name+' 강도"><output for="mix-'+f.key+'">0%</output></div>';
-    $(isLab?'lab-filters':'filters').append(card);
+    if(f.group==='lab') $('fx-lab').insertBefore(card,$('quant-card'));
+    else $('fx-main').insertBefore(card,$('vocal-card'));
     const toggle=card.querySelector('.switch'), slider=card.querySelector('input');
-    let listen;
-    if(isLab) {
-      listen=document.createElement('button');
-      listen.className='lab-listen';
-      listen.innerHTML='<i data-icon="play"></i><span>이 효과 듣기</span>';
-      listen.setAttribute('aria-label',f.name+' 듣기');
-      card.append(listen);
-      listen.onclick=()=>{
-        if(trial?.source===f.key && !trial.result) discardTrial();
-        else if(listen.getAttribute('aria-pressed')==='true') togglePlay();
-        else previewEffect(f.key);
-      };
-    }
-    nodes[f.key]={card,toggle,slider,listen,canvas:card.querySelector('canvas'),output:card.querySelector('output')};
+    nodes[f.key]={card,toggle,slider,canvas:card.querySelector('canvas'),output:card.querySelector('output')};
     toggle.addEventListener('click',()=>{
       state[f.key].enabled=!state[f.key].enabled;
       if(f.key==='restore' && state.restore.enabled && track.analysis?.kind==='band') repairEnabled=false;
@@ -184,14 +199,23 @@ function buildFilters() {
       changed();
     });
   }
+  $('vocal-toggle').onclick=()=>{vocalEnhance=!vocalEnhance;changed()};
+  $('loudness').onchange=e=>{loudnessTarget=Number(e.target.value);changed({immediate:true})};
+  $('quant-toggle').onclick=()=>{
+    quant.bits=quant.bits ? 0 : quant.last;
+    if(!quant.bits) quant.dither=false;
+    changed();
+  };
+  $('quant-bits').onchange=e=>{quant.bits=quant.last=Number(e.target.value);changed()};
+  $('quant-dither').onchange=e=>{quant.dither=!!quant.bits && e.target.checked;changed()};
 }
 function drawFilters() {
+  const locked=loading || !track;
   for(const f of filters) {
-    const s=state[f.key], n=nodes[f.key], monoWidth=f.key==='width' && (track?.vocalChannels ?? track?.channels)===1;
-    const locked=loading || !track || monoWidth;
+    const s=state[f.key], n=nodes[f.key], monoWidth=f.key==='width' && !locked && mono();
     const value=s.enabled?s.value:0;
     n.card.dataset.enabled=String(s.enabled);
-    n.toggle.disabled=n.slider.disabled=locked;
+    n.toggle.disabled=n.slider.disabled=locked || monoWidth;
     n.toggle.setAttribute('aria-checked',String(s.enabled));
     n.slider.value=value;
     n.slider.style.setProperty('--fill',value+'%');
@@ -200,25 +224,37 @@ function drawFilters() {
     n.card.querySelector('p').textContent=monoWidth?(track.stemPair?'스테레오 보컬 스템에서 사용할 수 있습니다.':'스테레오 음원에서 사용할 수 있습니다.'):f.description;
     filterGraph(n.canvas,f.key,s.value,s.enabled,getComputedStyle(n.card).getPropertyValue('--accent').trim());
   }
-  const active=filters.filter(f=>state[f.key].enabled);
-  const labCount=labFilters.filter(f=>state[f.key].enabled).length;
-  $('filter-count').textContent=(active.length-labCount)+' / '+restorationFilters.length+' 활성';
-  $('lab-count').textContent=labCount+' / '+labFilters.length+' 활성';
-  $('mix-summary').hidden=!labCount;
-  $('mix-summary').textContent='현재 조합 · '+effectNames().join(' + ');
-  $('lab-reset').disabled=loading || !track || !labCount;
-  $('reset').disabled=loading || !track;
+  $('quant-card').dataset.enabled=String(!!quant.bits);
+  $('quant-toggle').setAttribute('aria-checked',String(!!quant.bits));
+  $('quant-bits').value=quant.bits || quant.last;
+  $('quant-dither').checked=quant.dither;
+  $('quant-toggle').disabled=$('quant-bits').disabled=locked;
+  $('quant-dither').disabled=locked || !quant.bits;
+  $('vocal-card').dataset.enabled=String(vocalEnhance);
+  $('vocal-toggle').setAttribute('aria-checked',String(vocalEnhance));
+  $('vocal-toggle').disabled=$('loudness').disabled=locked;
+  $('loudness').value=String(loudnessTarget);
+  const active=filters.filter(f=>state[f.key].enabled).length+(quant.bits?1:0)+(repairEnabled?1:0)+(vocalEnhance?1:0);
+  const labCount=labFilters.filter(f=>state[f.key].enabled).length+(quant.bits?1:0);
+  setText('fx-count',active?active+'개 켜짐':'꺼짐');
+  $('fx-count').dataset.on=String(active>0);
+  setText('lab-count',labCount+'개 켜짐');
+  $('lab-count').dataset.on=String(labCount>0);
+  $('reset').disabled=locked || !active;
+  $('tone-preset').disabled=locked;
 }
-function setRecipe(values,group=filters) {
-  if(group===filters) {
-    committedTone={};
-    if(values.bits) committedTone.bits=values.bits;
-    if(values.bits && values.dither) committedTone.dither=true;
-    if(values.fullness) committedTone.fullness=values.fullness;
-  }
-  for(const {key,value} of group) {
+function revealLab() {
+  if(quant.bits || labFilters.some(f=>state[f.key].enabled)) $('fx-lab-group').open=true;
+}
+function setRecipe(values) {
+  quant.bits=values.bits || 0;
+  quant.dither=!!values.bits && !!values.dither;
+  if(quant.bits) quant.last=quant.bits;
+  vocalEnhance=!!values.vocal;
+  loudnessTarget=values.lufs || 0;
+  for(const {key,value} of filters) {
     const next=values[key] || 0;
-    state[key].enabled=next>0 && !(key==='width' && (track?.vocalChannels ?? track?.channels)===1);
+    state[key].enabled=next>0 && !(key==='width' && mono());
     state[key].value=next || value;
   }
 }
@@ -239,47 +275,38 @@ function playingStem() {
 }
 function refreshComparison() {
   const available=!!player.original && !loading;
-  const effects=trial ? [trial.label+' 미리듣기'] : effectNames();
-  const rendered=trial ? !!trial.result : ready() || !!player.audition;
+  const effects=effectNames();
+  const rendered=ready() || !!player.audition;
   const noDifference=rendered && effects.length>0 && !player.canCompare;
   for(const button of all('[data-mode]')) {
     const mode=button.dataset.mode;
     button.setAttribute('aria-pressed',String(player.mode===mode));
-    button.disabled=!available || (mode==='processed' && (!effects.length || noDifference || (trial && !rendered)));
+    button.disabled=!available || (mode==='processed' && (!effects.length || noDifference));
   }
   let note;
-  if(!available) note=loading?'음원을 준비하고 있습니다.':'음원을 불러오면 원본과 보정을 비교할 수 있습니다.';
-  else if(!effects.length) note='현재 A 원본입니다. 아래 효과를 누르면 B에서 바로 들을 수 있습니다.';
-  else if(trial && !rendered) note='미리듣기를 준비하고 있습니다.';
-  else if(!trial && renderFailed) note='보정본을 만들지 못했습니다. B를 눌러 다시 시도하세요.';
-  else if(!rendered) note=preferred==='processed'?'지금은 A 원본입니다. 보정이 끝나면 B로 전환합니다.':'보정본을 준비하고 있습니다. 현재 선택은 A 원본입니다.';
-  else if(noDifference) note='현재 설정과 원본의 차이가 거의 없습니다. 필터나 강도를 바꿔 비교하세요.';
-  else if(!player.signalChanged && !player.audition) note='출력 피크를 맞추면서 음량만 달라졌습니다. '+(player.levelsMeasured?'음량 맞춤을 켜서 확인할 수 있습니다.':'이 음원은 파일의 재생 음량으로 비교합니다.');
-  else note=(player.mode==='processed'?'B 보정 · ':'A 원본 · B 설정 · ')+effects.join(' + ');
-  if(available && playingStem()) note='스템 재생 중 · A/B를 누르면 같은 위치에서 전체 믹스를 듣습니다.'+(effects.length?'':' '+note);
-  if($('compare-note').textContent!==note) $('compare-note').textContent=note;
+  if(!available) note=loading?'음원을 준비하고 있습니다.':'음원을 열면 원본과 보정을 비교할 수 있습니다.';
+  else if(!effects.length) note='아래 ‘보정’에서 효과를 켜면 B로 들을 수 있습니다.';
+  else if(renderFailed) note='보정본을 만들지 못했습니다. B를 눌러 다시 시도하세요.';
+  else if(!rendered) note='보정본을 만드는 중… 끝나면 '+(preferred==='processed'?'B로 전환합니다.':'B를 들을 수 있습니다.');
+  else if(noDifference) note=Math.abs(player.ceilingGain-1)>.001?'음량만 달라졌습니다. ‘음량 맞춤’을 끄면 B에서 차이를 들을 수 있습니다.':'원본과 차이가 거의 없습니다. 강도를 올려 보세요.';
+  else if(!player.signalChanged && !player.audition) note='음량만 달라졌습니다. ‘음량 맞춤’을 끄면 차이를 들을 수 있습니다.';
+  else note=player.mode==='processed'?'B 보정 · '+rangeLabel(appliedRange)+'에 적용':'A 원본 · B를 누르면 보정본을 듣습니다.';
+  if(available && playingStem()) note='스템 재생 중 · A/B를 누르면 같은 위치에서 전체 믹스를 듣습니다.';
+  setText('compare-note',note);
 }
 function refreshTransport() {
   drawDiagnosis();
   const available=!!track && !loading;
-  const toneDraft = trial?.source==='tone' ? trial : null;
-  drawTone(toneDraft?.settings || recipe(), available, (track?.vocalChannels ?? track?.channels)>1, toneDraft, rangeLabel(selectedRange));
-  const regionChanged=keyOf(appliedRange)!==keyOf(selectedRange);
-  $('region-apply').hidden=!available || !!trial || !hasProcessing() || !regionChanged;
-  $('region-apply').textContent=rangeLabel(selectedRange)+'에 현재 설정 적용';
-  for(const button of all('[data-trial]')) button.disabled=!available;
-  $('trial-actions').hidden=!trial || !!toneDraft;
-  $('trial-apply').disabled=!trial?.result;
-  if(trial) {
-    $('trial-status').textContent=rangeLabel(trial.settings.region)+' · '+trial.label+(trial.result?' · A/B로 비교하세요.':' · 미리듣기 준비 중…');
-    $('trial-apply').textContent=selectedRange?'이 구간에만 적용':'전체 곡에 적용';
+  setText('region-hint',selectedRange?'선택 구간 '+rangeLabel(selectedRange):'파형을 드래그하면 그 구간만 반복해 듣고 보정할 수 있습니다.');
+  $('scope').hidden=!available || !selectedRange;
+  for(const button of all('[data-scope]')) {
+    button.setAttribute('aria-pressed',String((button.dataset.scope==='region')===scopeRegion));
   }
-  const waiting=!!trial && !trial.result && !player.playing;
-  const playLabel=waiting?'미리듣기 취소':player.playing?'일시정지':player.pendingStart?'재생 취소':'재생';
+  const playLabel=player.playing?'일시정지':player.pendingStart?'재생 취소':'재생';
   $('play').disabled=loading || !player.original;
   $('play').setAttribute('aria-label',playLabel);
   $('play').title=playLabel+' · Space';
-  iconIn($('play'),waiting || player.pendingStart?'close':player.playing?'pause':'play');
+  iconIn($('play'),player.pendingStart?'close':player.playing?'pause':'play');
   $('loop').setAttribute('aria-pressed',String(!!player.region || player.loop));
   $('loop').setAttribute('aria-label',player.region?'구간 반복 해제':selectedRange?'선택 구간 반복':'전체 반복 재생');
   selection.mark(selectedRange || player.region);
@@ -288,7 +315,7 @@ function refreshTransport() {
   match.disabled=loading || !track || unmeasurable;
   match.setAttribute('aria-pressed',String(!match.disabled && player.levelMatch));
   match.lastElementChild.textContent=player.audition?'동일 게인':unmeasurable?'음량 측정 불가':'음량 맞춤';
-  match.title=player.audition?'실시간 효과는 원본과 같은 재생 게인으로 비교합니다.':unmeasurable?'통합 음량을 측정할 수 없어 파일의 재생 음량으로 비교합니다.':'A/B 재생 음량 맞추기';
+  match.title=player.audition?'실시간 효과는 원본과 같은 재생 게인으로 비교합니다.':unmeasurable?'통합 음량을 측정할 수 없어 파일의 재생 음량으로 비교합니다.':'A/B를 같은 음량으로 맞춰 비교합니다.';
   $('mute').setAttribute('aria-pressed',String(player.muted));
   $('mute').setAttribute('aria-label',player.muted?'음소거 해제':'음소거');
   iconIn($('mute'),player.muted || !player.volume?'muted':'volume');
@@ -296,28 +323,19 @@ function refreshTransport() {
   $('seek').disabled=loading || !player.original;
   $('total').textContent=timestamp(track?.duration || 0);
   refreshComparison();
-  $('export').disabled=!!trial || !ready();
-  $('export').lastElementChild.textContent=track?.stemPair?'합본 WAV 저장':!loading && track && hasProcessing()?'보정본 WAV 저장':'WAV 저장';
+  $('export-mp3').disabled=$('export').disabled=!canExport();
+  $('export').lastElementChild.textContent=savingFormat==='wav'?'WAV 준비 중…':track?.stemPair?'합본 WAV 저장':'WAV 저장';
+  $('export-mp3').lastElementChild.textContent=savingFormat==='mp3'?'MP3 준비 중…':'MP3 저장';
   pairedStems.refresh();
-  const enabledLab=labFilters.filter(f=>state[f.key].enabled);
-  for(const f of labFilters) {
-    const button=nodes[f.key].listen;
-    const selected=trial ? trial.source===f.key && trial.result : enabledLab.length===1 && enabledLab[0]===f && ready();
-    const playing=selected && player.playing && player.mode==='processed';
-    const pending=trial?.source===f.key && !trial.result;
-    button.disabled=loading || !track;
-    button.setAttribute('aria-pressed',String(playing));
-    button.setAttribute('aria-label',f.name+(pending?' 미리듣기 취소':playing?' 일시정지':' 듣기'));
-    button.lastElementChild.textContent=pending?'미리듣기 취소':playing?'일시정지':'이 효과 듣기';
-    iconIn(button,pending?'close':playing?'pause':'play');
-  }
+  folderBatch.refresh();
+  presetControls.refresh();
   $('split').disabled=loading || !track || !!stemRequest || !!stemLinks;
   if(frame) cancelAnimationFrame(frame);
   animate();
 }
 function releaseTrack() {
-  discardTrial(false);
   appliedRange=selectedRange=null;
+  scopeRegion=false;
   selection.reset(false,null);
   if(activeRender) activeRender.controller.abort();
   activeRender=null;
@@ -325,7 +343,7 @@ function releaseTrack() {
   stemRequest=null; stemLinks=null;
   clearTimeout(renderTimer);
   player.clear();
-  track=null; master=null; renderedKey=''; renderFailed=false;
+  track=null; trackFile=null; master=null; renderedKey=''; renderFailed=false;
   repairEnabled=false;preferred='original';
   setRecipe({});wavePeaks={};
   cache.clear();
@@ -337,10 +355,10 @@ function releaseTrack() {
   $('split').lastChild.textContent='스템 분리 시작';
 }
 function showEmptyTrack() {
-  $('track-title').textContent='음원을 불러오세요';
-  $('track-title').title='';$('source-tag').textContent='내 음원';$('track-spec').textContent='';
+  $('track-title').textContent='음원을 여기에 놓거나 ‘음원 열기’를 누르세요';
+  $('track-title').title='';$('source-tag').textContent='음원 없음';$('track-spec').textContent='';
   $('ruler').replaceChildren();
-  renderStatus('음원을 불러오세요');
+  renderStatus('음원을 열면 저장할 수 있습니다');
   drawFilters();refreshTransport();
 }
 function showStems(links) {
@@ -350,7 +368,7 @@ function showStems(links) {
     const a=$(part+'-save'); a.href=links[part]; a.download=track.name+'-'+part+'.wav'; a.hidden=false;
   }
   $('split').lastChild.textContent=track.stemPair?'두 스템 불러옴':'분리 완료';
-  $('stem-status').textContent=track.stemPair?'불러온 보컬과 반주 원본입니다. 복원 스튜디오에서 보컬을 보정하고 합본을 들을 수 있습니다.':'보컬과 반주를 각각 들어보거나 WAV로 저장하세요.';
+  $('stem-status').textContent=track.stemPair?'불러온 보컬과 반주 원본입니다. 스튜디오에서 보컬을 보정하고 합본을 들을 수 있습니다.':'보컬과 반주를 각각 들어보거나 WAV로 저장하세요.';
 }
 function replaceTrack(info,buffer,settings) {
   releaseTrack();
@@ -367,7 +385,9 @@ function replaceTrack(info,buffer,settings) {
   }));
   if(info.hasStems) showStems({vocals:base(info.id)+'/stems/vocals',instrumental:base(info.id)+'/stems/instrumental'});
   setRecipe(settings || {});
+  revealLab();
   appliedRange=selectedRange=settings?.region || null;
+  scopeRegion=!!selectedRange;
   selection.reset(true,selectedRange);
   if(selectedRange) player.setRegion(selectedRange);
   repairEnabled=!!(settings || info.recommended)?.repair && repairKinds.includes(info.analysis?.kind);
@@ -375,114 +395,29 @@ function replaceTrack(info,buffer,settings) {
 }
 function selectRange(range) {
   if(!track || loading) return;
-  discardTrial();
   selectedRange=range;
+  if(!range) scopeRegion=false;
   selection.reset(true,range);
   player.setRegion(range);
   message('');
+  // Moving the selection moves a region-only correction with it.
+  if(keyOf(appliedRange)!==keyOf(scopeRegion ? range : null)) changed({immediate:true});
 }
-function discardTrial(restore=true) {
-  if(!trial) return;
-  const live=trial.live;
-  trial.controller.abort();
-  trial=null;
-  if(live) player.setAudition(null);
-  if(restore && track) {
-    preferred='original';
-    if(ready()) publish(renderedKey,master);
-    else player.setRendered(null,null,'original');
-  }
+function setScope(region) {
+  if(!track || loading || region===scopeRegion || (region && !selectedRange)) return;
+  scopeRegion=region;
+  changed({immediate:true});
 }
-async function previewTone(patch) {
-  if(!track || loading) return;
-  const settings={...(trial?.source==='tone' ? trial.settings : recipe()),...patch};
-  if(!settings.bits) delete settings.bits;
-  if(!settings.bits || !settings.dither) delete settings.dither;
-  if(!settings.fullness) delete settings.fullness;
-  if(selectedRange && hasProcessing(settings)) settings.region=selectedRange; else delete settings.region;
-  const label=effectNames(settings).join(' + ') || '효과 끄기';
-  // Paired stems and regional edits need the renderer's vocal-only chain and
-  // boundary blend. Other rack effects can also precede these tone controls.
-  if(track.stemPair || settings.region || settings.repair || filters.some(f=>f.key!=='width' && settings[f.key])) {
-    return previewSettings(settings,label,'tone',selectedRange);
-  }
-  if(trial?.live) trial.controller.abort(); else discardTrial(false);
-  const pending={controller:new AbortController(),source:'tone',settings,label,live:true};
-  trial=pending;
-  preferred='processed';
-  refreshTransport();
-  try {
-    await player.context().resume();
-    if(trial!==pending) return;
-    if(hasProcessing(settings)) {
-      await player.setAudition(settings);
-    } else {
-      player.setRendered(null,null,'original');
-    }
-    if(trial!==pending) return;
-    pending.result=true;
-    refreshTransport();
-    if(!player.playing && !player.pendingStart) togglePlay();
-  } catch {
-    // An unsupported audio worklet can still audition the exact rendered mix.
-    if(trial===pending) await previewSettings(settings,label,'tone',selectedRange);
-  }
+// Low shelf, width and bit depth can run in the browser while the server
+// renders the same recipe, so sliders are audible without waiting.
+function auditionLive(settings) {
+  const live=!!track && !track.stemPair && !settings.region && !settings.repair && !settings.vocal && !settings.lufs &&
+    (settings.bits>0 || liveKeys.some(key=>settings[key]>0)) &&
+    !filters.some(f=>!liveKeys.includes(f.key) && settings[f.key]>0);
+  if(live) player.setAudition(settings).catch(()=>{});
+  else if(player.audition) player.setAudition(null);
 }
-async function previewEffect(filterKey) {
-  if(!track || loading) return;
-  const filter=filters.find(f=>f.key===filterKey);
-  const amount=state[filterKey].value;
-  const settings={...recipe(),[filterKey]:amount};
-  if(labFilters.includes(filter)) {
-    for(const other of labFilters) if(other!==filter) settings[other.key]=0;
-  }
-  await previewSettings(settings,filter.name+' '+amount+'%',filterKey,selectedRange);
-}
-async function previewSettings(settings,label,source,loop) {
-  if(selectedRange) settings.region=selectedRange; else delete settings.region;
-  discardTrial(false);
-  preferred='processed';
-  const pending={controller:new AbortController(),settings,label,source};
-  trial=pending;
-  player.context().resume().catch(()=>{});
-  player.setRendered(null,null,'original');
-  message('');
-  try {
-    if(source==='tone') {
-      // Coalesce slider movement before launching an expensive full-track render.
-      await new Promise(resolve=>setTimeout(resolve,180));
-      if(trial!==pending) return;
-    }
-    const response=await request(base(track.id)+'/render?preview=true',{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:keyOf(settings),signal:pending.controller.signal
-    });
-    const stats=JSON.parse(response.headers.get('X-Audio-Metrics'));
-    const buffer=await player.decode(await response.blob());
-    if(trial!==pending) return;
-    const different=hasSignalChange(player.original,buffer,stats.ceilingGain);
-    pending.result=true;
-    wavePeaks.processed=envelope(buffer);
-    if((player.region?.start!==loop?.start) || (player.region?.end!==loop?.end)) player.setRegion(loop);
-    player.setRendered(buffer,stats.lufs,preferred,stats.ceilingGain,different,stats.regionLevels);
-    if(!player.playing && !player.pendingStart) togglePlay();
-  } catch(err) {
-    if(trial!==pending) return;
-    discardTrial();
-    message('미리듣기를 준비하지 못했습니다. '+err.message);
-  }
-}
-function adoptTrial() {
-  if(!trial?.result) return;
-  const {settings}=trial;
-  const keepAudition=!!(trial.live && player.audition);
-  if(keepAudition) trial=null;
-  else discardTrial(false);
-  setRecipe(settings);
-  repairEnabled=settings.repair;
-  changed({immediate:true,keepAudition});
-}
-async function loadTrack(url,options={},name='예제 음원',version=null,historyId=null) {
+async function loadTrack(url,options={},name='예제 음원',{version=null,historyId=null,file=null,onRegistered}={}) {
   const serial=++loadSerial;
   loadRequest?.abort();
   loadRequest=new AbortController();
@@ -490,7 +425,6 @@ async function loadTrack(url,options={},name='예제 음원',version=null,histor
   requestedTrackName=name;
   requestedTrackId=historyId;
   requestedVersion=version;
-  discardTrial();
   loading=true;
   selection.reset(false,null);
   if(player.playing || player.pendingStart) player.pause();
@@ -498,23 +432,26 @@ async function loadTrack(url,options={},name='예제 음원',version=null,histor
   renderStatus('음원을 준비하는 중…','음원 준비 중'); message('');
   try {
     const info=await (await request(url,{...options,signal})).json();
+    onRegistered?.(info.id);
     if(serial!==loadSerial) return false;
     requestedTrackId=info.id;
     const audio=async path=>(await request(path,{signal})).blob();
     const [decoded,saved]=await Promise.all([
       audio(base(info.id)+'/audio').then(blob=>player.decode(blob)),
-      version?audio('/api/studio/history/'+info.id+'/versions/'+version.id):null
+      version?request('/api/studio/history/'+info.id+'/versions/'+version.id,{signal})
+        .then(async response=>({blob:await response.blob(),name:exportName(response)})):null
     ]);
-    const processed=saved?await player.decode(saved):null;
+    const processed=saved?await player.decode(saved.blob):null;
     if(serial!==loadSerial) return false;
     replaceTrack(info,decoded,version?.recipe);
+    trackFile=file;
     requestedTrackId=null;requestedVersion=null;
     engine(true);
     loading=false;
     drawFilters(); refreshTransport();
     if(saved) {
       const key=keyOf(recipe());
-      publish(key,remember(key,saved,processed,version.stats));
+      publish(key,remember(key,saved.blob,processed,version.stats,version.id,saved.name));
     } else queueRender(true);
     return true;
   } catch(err) {
@@ -525,7 +462,7 @@ async function loadTrack(url,options={},name='예제 음원',version=null,histor
     selection.reset(!!track,selectedRange);
     message(reason+(track?' 현재 음원은 ‘'+track.name+'’입니다.':''));
     if(ready()) showMaster();
-    else renderStatus('음원을 다시 불러오세요');
+    else renderStatus('음원을 다시 열어 주세요');
     drawFilters(); refreshTransport();
     if(track && !ready()) queueRender(true);
     return false;
@@ -535,13 +472,12 @@ function publish(key,result) {
   renderFailed=false;
   renderedKey=key; master=result;
   showMaster();
-  if(trial) {refreshTransport();return}
   wavePeaks.processed=result.wave;
   player.setRendered(result.buffer,result.stats.lufs,preferred,result.stats.ceilingGain,result.signalChanged,result.stats.regionLevels);
   libraryUI.refresh();
 }
-function remember(key,blob,buffer,stats) {
-  const result={blob,buffer,stats,wave:envelope(buffer),signalChanged:hasSignalChange(player.original,buffer,stats.ceilingGain)};
+function remember(key,blob,buffer,stats,version,name) {
+  const result={blob,buffer,stats,version,name,wave:envelope(buffer),signalChanged:hasSignalChange(player.original,buffer,stats.ceilingGain)};
   if(blob.size<16000000) {
     if(cache.size>=2) cache.delete(cache.keys().next().value);
     cache.set(key,result);
@@ -557,8 +493,9 @@ function queueRender(immediate=false) {
   if(cache.has(key)) {publish(key,cache.get(key));return}
   if(key===renderedKey && master) {publish(key,master);return}
   const usesModel=state.restore.enabled || (repairEnabled && track.analysis?.kind==='band');
-  if(usesModel) renderStatus('Apollo 복원을 적용하는 중…','AI 복원 중');
-  else renderStatus('필터를 적용하는 중…','필터 적용 중');
+  if(vocalEnhance) renderStatus('보컬을 분리해 AI로 보정하는 중… 처음에는 1~3분 걸립니다.','AI 보컬 보정 중');
+  else if(usesModel) renderStatus('AI 복원을 적용하는 중… 시간이 걸릴 수 있습니다.','AI 복원 중');
+  else renderStatus(hasProcessing()?'보정본을 만드는 중…':'저장할 파일을 준비하는 중…',hasProcessing()?'보정 적용 중':'준비 중');
   if(player.mode!=='original' && !player.audition) player.setMode('original');
   else refreshTransport();
   if(activeRender && (activeRender.recipe.restore || (activeRender.recipe.repair && track.analysis?.kind==='band')) && !usesModel) {
@@ -566,13 +503,17 @@ function queueRender(immediate=false) {
   }
   renderTimer=setTimeout(renderLatest,immediate?0:160);
 }
-function changed({immediate=false,keepAudition=false}={}) {
-  discardTrial(false);
-  if(!keepAudition && player.audition) player.setAudition(null);
-  appliedRange=selectedRange;
-  preferred=hasProcessing()?'processed':'original';
+function changed({immediate=false}={}) {
+  appliedRange=scopeRegion ? selectedRange : null;
+  const settings=recipe();
+  preferred=hasProcessing(settings)?'processed':'original';
   drawFilters();
+  auditionLive(settings);
   queueRender(immediate);
+}
+async function fetchMaster(id,settings,signal) {
+  const res=await request(base(id)+'/render',{method:'POST',headers:{'Content-Type':'application/json'},body:keyOf(settings),signal});
+  return {stats:JSON.parse(res.headers.get('X-Audio-Metrics')),blob:await res.blob(),version:res.headers.get('X-Studio-Version'),name:exportName(res)};
 }
 async function renderLatest() {
   if(!track || loading || activeRender) return;
@@ -583,19 +524,18 @@ async function renderLatest() {
   const run={recipe:selected,controller};
   activeRender=run;
   try {
-    const res=await request(base(id)+'/render',{method:'POST',headers:{'Content-Type':'application/json'},body:key,signal:controller.signal});
-    const stats=JSON.parse(res.headers.get('X-Audio-Metrics'));
-    const blob=await res.blob();
+    const {stats,blob,version,name}=await fetchMaster(id,selected,controller.signal);
     if(controller.signal.aborted || track?.id!==id) return;
     // Keep a bypass export, but never monitor an unprocessed encode as B.
     const buffer=hasProcessing(selected) ? await player.decode(blob) : null;
     if(controller.signal.aborted || track?.id!==id) return;
-    const result=remember(key,blob,buffer,stats);
+    const result=remember(key,blob,buffer,stats,version,name);
     if(!loading && key===keyOf(recipe())) publish(key,result);
   } catch(err) {
     if(err.name!=='AbortError' && !loading && track?.id===id && key===keyOf(recipe())) {
       renderFailed=true;
-      renderStatus(hasProcessing(selected)?'적용 실패 · B로 다시 시도하세요.':'WAV 준비 실패 · 음원을 다시 불러오세요.');
+      if(player.audition) player.setAudition(null);
+      renderStatus(hasProcessing(selected)?'적용 실패 · B를 눌러 다시 시도하세요.':'저장 준비 실패 · 음원을 다시 열어 주세요.');
       message(err.message); refreshTransport();
     }
   } finally {
@@ -605,28 +545,51 @@ async function renderLatest() {
     }
   }
 }
-function selectFile(file) {
+function selectFile(file,onRegistered) {
   if(!file) return;
-  if(!/\.(mp3|wav|flac|m4a)$/i.test(file.name)) {message('WAV, FLAC, MP3, M4A 파일을 선택하세요.');return}
-  if(file.size>100*1024*1024) {message('100 MB 이하의 음원을 선택하세요.');return}
-  const data=new FormData(); data.append('file',file);
-  loadTrack('/api/studio/tracks',{method:'POST',body:data},file.name);
+  const error=audioFileError(file);
+  if(error) {message(error);return}
+  return loadTrack('/api/studio/tracks',uploadOptions(file),file.name,{file,onRegistered});
 }
-async function saveMaster() {
-  if(trial || !ready()) return;
-  const id=track.id, settings=recipe();
-  const url=URL.createObjectURL(master.blob);
+function downloadMaster(blob,name,format) {
+  const url=URL.createObjectURL(blob);
   const a=document.createElement('a');
-  a.href=url; a.download=track.name.replace(/[\\/:*?"<>|]/g,'-')+' - AIsoundFix.wav';
+  a.href=url; a.download=name+'.'+format;
   document.body.append(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),60000);
-  if(!hasProcessing(settings)) {
-    try {
-      await request(base(id)+'/render?archive_only=true',{method:'POST',headers:{'Content-Type':'application/json'},body:keyOf(settings)});
-      libraryUI.refresh();
-    } catch(err) {
-      if(track?.id===id) message('WAV 다운로드를 시작했지만 히스토리에 저장하지 못했습니다. '+err.message);
+}
+async function archivedVersion(id,settings,result) {
+  if(result.version) return result.version;
+  const response=await request(base(id)+'/render?archive_only=true',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:keyOf(settings)
+  });
+  result.version=response.headers.get('X-Studio-Version');
+  if(!result.version) throw new Error('저장된 보정본의 버전을 확인할 수 없습니다.');
+  libraryUI.refresh();
+  return result.version;
+}
+async function saveMaster(format) {
+  if(!canExport()) return;
+  const {id,name}=track, settings=recipe(), result=master;
+  savingFormat=format;
+  refreshTransport();
+  try {
+    const fileName=result.name || name.replace(/[\\/:*?"<>|]/g,'-');
+    if(format==='wav') {
+      downloadMaster(result.blob,fileName,'wav');
+      try { await archivedVersion(id,settings,result); }
+      catch(err) { message('WAV 다운로드를 시작했지만 히스토리에 저장하지 못했습니다. '+err.message); }
+      return;
     }
+    const version=await archivedVersion(id,settings,result);
+    const response=await request('/api/studio/history/'+id+'/versions/'+version+'?format=mp3');
+    if(response.headers.get('Content-Type')?.split(';')[0]!=='audio/mpeg') throw new Error('MP3 응답 형식을 확인할 수 없습니다.');
+    downloadMaster(await response.blob(),exportName(response) || fileName,'mp3');
+  } catch(err) {
+    message('‘'+name+'’ '+format.toUpperCase()+'를 저장하지 못했습니다. '+err.message);
+  } finally {
+    savingFormat='';
+    refreshTransport();
   }
 }
 async function splitTrack() {
@@ -650,32 +613,21 @@ async function splitTrack() {
 }
 function page() {
   if(location.hash==='#history') libraryUI.open();
-  const view=location.hash==='#stems'?'stems':location.hash==='#lab'?'lab':'studio';
-  const stems=view==='stems', lab=view==='lab';
-  if(stems || lab) discardTrial();
-  if((stems || lab) && player.region && !selectedRange) player.setRegion(null);
+  const stems=location.hash==='#stems';
+  if(stems && player.region && !selectedRange) player.setRegion(null);
   $('studio-view').hidden=stems; $('stems-view').hidden=!stems;
-  $('restoration-rack').hidden=lab; $('lab-view').hidden=!lab;
-  const title=stems?'스템 작업':lab?'사운드 랩':'복원 스튜디오';
-  $('page-title').textContent=$('crumb-current').textContent=title;
-  document.title=title+' · AIsoundFix';
-  $('page-intro').textContent=stems?'보컬·반주 WAV를 함께 열거나 현재 곡에서 스템을 분리하세요.':lab?'효과를 하나씩 들어보세요. 스위치를 켜면 여러 효과를 섞을 수 있습니다.':'음원을 불러와 복원할 부분을 확인하고 원본과 비교하세요.';
+  document.title=(stems?'스템':'스튜디오')+' · AIsoundFix';
   for(const a of all('[data-view]')) {
-    const active=a.dataset.view===view;
+    const active=(a.dataset.view==='stems')===stems;
     a.classList.toggle('active',active);
     if(active) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
-    a.setAttribute('aria-label',a.textContent.trim());
   }
   if(stems && player.original){preferred='original';player.setMode('original')}
   if(!stems) for(const part of ['vocals','instrumental']) $(part+'-audio').pause();
+  if(location.hash==='#lab') {$('fx-lab-group').open=true;$('fx-lab-group').scrollIntoView({block:'nearest'})}
   drawFilters(); refreshTransport();
-  if(location.hash==='#rack-title') $('rack-title').focus();
 }
 async function togglePlay() {
-  if(trial && !trial.result) {
-    discardTrial();
-    if(!player.playing && !player.pendingStart) return;
-  }
   for(const part of ['vocals','instrumental']) $(part+'-audio').pause();
   try {await player.toggle()} catch {message('브라우저가 음원을 재생하지 못했습니다. 재생 버튼을 다시 눌러주세요.')}
 }
@@ -689,7 +641,7 @@ function chooseMode(mode) {
     togglePlay();
   }
   preferred=mode;
-  if(mode==='processed' && !trial && !ready() && (renderFailed || !player.audition)) {
+  if(mode==='processed' && !ready() && (renderFailed || !player.audition)) {
     if(renderFailed) queueRender(true);
     else refreshTransport();
     return;
@@ -701,24 +653,43 @@ function enableRepair(enabled) {
   if(enabled && track.analysis?.kind==='band') state.restore.enabled=false;
   if(!enabled && player.region && !selectedRange) player.setRegion(null);
 }
-function listenToRepair() {
-  if(!track || loading) return;
-  if(trial?.source==='repair' && !trial.result) {discardTrial();return}
-  if(player.region && !selectedRange) {player.setRegion(null); if(!player.playing) togglePlay(); return}
-  const eligible=repairKinds.includes(track.analysis?.kind);
-  if(!eligible && !filters.some(f=>state[f.key].enabled)) return;
-  const settings=recipe();
-  if(eligible) {
-    settings.repair=true;
-    if(track.analysis.kind==='band') settings.restore=0;
+function applyPreset(settings) {
+  if(!track || loading) throw new Error('음원을 먼저 열어 주세요.');
+  scopeRegion=false;
+  if(selectedRange || player.region) {
+    selectedRange=null;
+    selection.reset(true,null);
+    player.setRegion(null);
   }
-  previewSettings(settings,repairNames[track.analysis?.kind] || '현재 필터','repair',selectedRange || track.analysis?.preview);
+  message('');
+  setRecipe(settings);
+  revealLab();
+  enableRepair(!!settings.repair && repairKinds.includes(track.analysis?.kind));
+  changed({immediate:true});
+  const skipped=[];
+  if(settings.width && !state.width.enabled) skipped.push('입체감');
+  if(settings.repair && !repairEnabled) skipped.push('자동 복원');
+  if(settings.restore && !state.restore.enabled) skipped.push('AI 압축 복원');
+  return skipped.length ? '이 곡에서 생략한 효과 · '+skipped.join(', ') : '';
+}
+// Loops the passage where the automatic repair changes the most.
+function listenToRepair() {
+  if(!track || loading || selectedRange) return;
+  if(player.region) {player.setRegion(null);return}
+  const preview=track.analysis?.preview;
+  if(!preview) return;
+  if(!repairEnabled) {enableRepair(true);changed({immediate:true})}
+  preferred='processed';
+  player.setRegion(preview);
+  if(ready()) player.setMode('processed');
+  if(!player.playing && !player.pendingStart) togglePlay();
 }
 
 function historyRemoved(ids,settings) {
+  const optional=['bits','dither','fullness','vocal','lufs'];
   const matches=other=>!!other && keyOf(settings.region || null)===keyOf(other.region || null)
-    && ['bits','dither','fullness'].every(key=>(settings[key] || 0)===(other[key] || 0))
-    && Object.keys(settings).every(key=>key==='region' || settings[key]===other[key]);
+    && optional.every(key=>(settings[key] || 0)===(other[key] || 0))
+    && Object.keys(settings).every(key=>key==='region' || optional.includes(key) || settings[key]===other[key]);
   const pending=loading && ids.includes(requestedTrackId) && (!settings || matches(requestedVersion?.recipe));
   if(pending) {
     loadSerial++;loadRequest?.abort();loading=false;requestedTrackId=null;requestedVersion=null;requestedTrackName='';
@@ -735,7 +706,7 @@ function historyRemoved(ids,settings) {
     if(!matches(recipe())) return;
     clearTimeout(renderTimer);activeRender?.controller.abort();activeRender=null;
     player.pause();player.setRegion(null);
-    discardTrial(false); appliedRange=selectedRange=null;selection.reset(true,null);
+    appliedRange=selectedRange=null;scopeRegion=false;selection.reset(true,null);
     setRecipe({});repairEnabled=false;preferred='original';master=null;renderedKey='';
     player.setRendered(null,null,'original');drawFilters();queueRender(true);
   } else {
@@ -745,21 +716,25 @@ function historyRemoved(ids,settings) {
   }
 }
 const libraryUI=setupHistory({
-  request,removed:historyRemoved,
-  describeRecipe(settings) {
-    const names=effectNames({...settings,repair:false});
-    if(settings.repair) names.unshift('진단 복원');
-    if(settings.region) names.unshift(rangeLabel(settings.region));
-    return names.join(' + ') || '필터 미적용';
-  },
+  request,removed:historyRemoved,describeRecipe,
   async openTrack(row,version) {
-    const opened=await loadTrack('/api/studio/history/'+row.id+'/open',{method:'POST'},row.name,version,row.id);
+    const opened=await loadTrack('/api/studio/history/'+row.id+'/open',{method:'POST'},row.name,{version,historyId:row.id});
     if(opened && location.hash!=='#studio') location.hash='#studio';
     return opened;
   }
 });
 const pairedStems=setupStemPair({loadTrack,request,message,getTrack:()=>track,recipe});
-const drawTone=setupToneControls({adjust:previewTone,apply:adoptTrial,cancel:()=>discardTrial()});
+const getStudio=()=>({track,file:trackFile,loading,trial:false,trialReady:false,ready:ready(),recipe:recipe()});
+const presetControls=setupPresetControls({getStudio,applyRecipe:applyPreset,describeRecipe});
+const folderBatch=setupBatch({
+  request, getStudio, historyChanged:()=>libraryUI.refresh(),
+  async openSample(row) {
+    if(row.id) {
+      return loadTrack('/api/studio/history/'+row.id+'/open',{method:'POST'},row.file.name,{file:row.file,historyId:row.id});
+    }
+    return selectFile(row.file,id=>{row.id=id});
+  }
+});
 buildFilters(); paintIcons(); page();
 document.querySelector('.skip').onclick=e=>{e.preventDefault();$('main').focus()};
 $('upload').onclick=()=>$('file-input').click();
@@ -771,37 +746,40 @@ $('match').onclick=()=>{player.levelMatch=!player.levelMatch;player.setMode(play
 $('mute').onclick=()=>{player.muted=!player.muted;player.updateVolume();refreshTransport()};
 $('volume').oninput=e=>{player.volume=Number(e.target.value)/100;player.muted=false;player.updateVolume();refreshTransport()};
 for(const b of all('[data-mode]')) b.onclick=()=>chooseMode(b.dataset.mode);
+for(const b of all('[data-scope]')) b.onclick=()=>setScope(b.dataset.scope==='region');
 $('recommend').onclick=listenToRepair;
-for(const button of all('[data-trial]')) button.onclick=()=>previewEffect(button.dataset.trial);
-$('trial-apply').onclick=adoptTrial;
-$('trial-cancel').onclick=()=>discardTrial();
-$('region-apply').onclick=()=>changed({immediate:true});
-$('repair-toggle').onchange=e=>{enableRepair(e.target.checked);changed()};
-$('reset').onclick=()=>{enableRepair(false);setRecipe({},restorationFilters);changed()};
-$('lab-reset').onclick=()=>{setRecipe({},labFilters);changed()};
-$('export').onclick=saveMaster;
+$('tone-preset').onclick=()=>{
+  if(!track || loading) return;
+  const note=applyPreset(recommended);
+  if(note) message(note);
+};
+$('repair-toggle').onclick=()=>{if(track && !loading){enableRepair(!repairEnabled);changed()}};
+$('reset').onclick=()=>{
+  if(!track || loading) return;
+  const target=loudnessTarget; // An output choice in the save bar, not an effect.
+  enableRepair(false);setRecipe({});loudnessTarget=target;changed();
+};
+$('fx-lab-group').ontoggle=drawFilters;
+$('export').onclick=()=>saveMaster('wav');
+$('export-mp3').onclick=()=>saveMaster('mp3');
 $('split').onclick=splitTrack;
 $('notice').querySelector('button').onclick=()=>message('');
 for(const part of ['vocals','instrumental']) {
   $(part+'-audio').onplay=()=>{
-    if(trial) discardTrial();
     if(player.playing || player.pendingStart) player.pause();
     $(part==='vocals'?'instrumental-audio':'vocals-audio').pause();
     refreshTransport();
   };
   $(part+'-audio').onpause=refreshComparison;
 }
-for(const el of all('[data-open]')) {
-  el.setAttribute('aria-label',el.textContent.trim());
-  el.onclick=()=>$(el.dataset.open).showModal();
-}
+for(const el of all('[data-open]')) el.onclick=()=>$(el.dataset.open).showModal();
 for(const el of all('[data-close]')) el.onclick=()=>el.closest('dialog').close();
 for(const dialog of all('dialog')) dialog.onclick=e=>{if(e.target===dialog) dialog.close()};
 for(const el of all('[data-example]')) el.onclick=()=>{$('examples').close();loadTrack('/api/studio/examples/'+el.dataset.example,{},el.querySelector('b').textContent)};
 window.addEventListener('hashchange',page);
 document.addEventListener('keydown',e=>{
   if(e.repeat || e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]') || e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
-  if(e.code==='Space' && !e.target.closest('button,a') && player.original){e.preventDefault();togglePlay()}
+  if(e.code==='Space' && !e.target.closest('button,a,summary') && player.original){e.preventDefault();togglePlay()}
   if(e.code==='KeyA') chooseMode('original');
   if(e.code==='KeyB') chooseMode('processed');
 });
@@ -814,7 +792,7 @@ window.addEventListener('drop',e=>{
   if(!pairedStems.acceptDrop(e.target,e.dataTransfer.files)) selectFile(e.dataTransfer.files[0]);
 });
 const resize=new ResizeObserver(()=>{drawTimeline();drawFilters()});
-resize.observe($('waveform')); resize.observe($('filters')); resize.observe($('lab-filters'));
+resize.observe($('waveform')); resize.observe($('fx-main')); resize.observe($('fx-lab'));
 request('/api/studio/health').then(()=>engine(true)).catch(()=>engine(false));
 const requestedExample=new URLSearchParams(location.search).get('example');
 const exampleKey=['midnight','compressed','clipped'].includes(requestedExample)?requestedExample:'library';

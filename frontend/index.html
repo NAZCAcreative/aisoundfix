@@ -4,156 +4,209 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#181a1d">
-  <meta name="description" content="선명도, 치찰음, 스테레오 폭과 AI 압축 복원을 직접 조절하는 AIsoundFix 오디오 스튜디오.">
-  <title>복원 스튜디오 · AIsoundFix</title>
+  <meta name="description" content="음원을 열고, 원본과 비교하며 보정한 뒤 저장하는 AIsoundFix 오디오 스튜디오.">
+  <title>스튜디오 · AIsoundFix</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./css/studio.css?v=20261125-tone">
-  <script type="module" src="./js/studio.js?v=20261125-tone"></script>
+  <link rel="stylesheet" href="./css/studio.css?v=20261207-master">
+  <script type="module" src="./js/studio.js?v=20261207-name"></script>
 </head>
 <body>
   <a class="skip" href="#main">작업 화면으로 이동</a>
-  <aside class="sidebar" aria-label="작업 공간 탐색">
-    <a class="brand" href="#studio" aria-label="AIsoundFix 복원 스튜디오"><span class="brand-mark" aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></span><span>AI<span class="brand-light">sound</span>Fix</span></a>
-    <div class="nav-area">
-      <div class="nav-set"><p class="nav-label">작업 공간</p>
-        <a class="nav-item active" href="#studio" data-view="studio" aria-label="복원 스튜디오" aria-current="page"><i data-icon="sliders"></i><span>복원<span class="nav-long"> 스튜디오</span></span></a>
-        <a class="nav-item" href="#lab" data-view="lab" aria-label="사운드 랩"><i data-icon="lab"></i><span>사운드 랩</span></a>
-        <a class="nav-item" href="#stems" data-view="stems" aria-label="스템 작업"><i data-icon="layers"></i><span>스템<span class="nav-long"> 작업</span></span></a>
-      </div>
-      <div class="nav-set nav-library"><p class="nav-label">라이브러리</p>
-        <button class="nav-item" data-open="examples"><i data-icon="disc"></i><span>예제 트랙</span></button>
-      </div>
+  <header class="appbar">
+    <a class="brand" href="#studio" aria-label="AIsoundFix 스튜디오"><span class="brand-mark" aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></span><span>AI<span class="brand-light">sound</span>Fix</span></a>
+    <nav class="tabs" aria-label="작업 화면">
+      <a class="tab" href="#studio" data-view="studio"><i data-icon="sliders"></i><span>스튜디오</span></a>
+      <a class="tab" href="#stems" data-view="stems"><i data-icon="layers"></i><span>스템</span></a>
+    </nav>
+    <div class="app-actions">
+      <button id="upload" type="button" class="button primary"><i data-icon="upload"></i><span>음원 열기</span></button>
+      <button id="batch-pick" type="button" class="button secondary" aria-controls="batch-panel"><i data-icon="grid"></i><span>폴더 일괄 처리</span></button>
+      <span class="app-divider" aria-hidden="true"></span>
+      <button type="button" class="app-link" data-open="examples"><i data-icon="disc"></i><span>예제</span></button>
+      <a id="history-open" class="app-link" href="#history" aria-haspopup="dialog"><i data-icon="history"></i><span>히스토리</span></a>
+      <button type="button" class="app-link" data-open="guide"><i data-icon="help"></i><span>가이드</span></button>
+      <span class="engine" title="오디오 엔진 연결 상태"><span id="engine-state"><i class="status-dot"></i><span>연결 확인 중</span></span></span>
     </div>
-    <div class="engine"><span class="engine-badge"><i data-icon="cpu"></i></span><div><b>오디오 엔진</b><span id="engine-state"><i class="status-dot"></i><span>연결 확인 중</span></span></div></div>
-  </aside>
-  <div class="workspace">
-    <header class="topbar"><div class="crumb"><i data-icon="grid"></i><span>작업 공간</span><i data-icon="chevron"></i><strong id="crumb-current">복원 스튜디오</strong></div><div class="top-actions"><a id="history-open" class="guide-link" href="#history" aria-haspopup="dialog"><i data-icon="history"></i>히스토리</a><button class="guide-link" data-open="guide"><i data-icon="help"></i><span>사용 가이드</span></button></div></header>
-    <main id="main" tabindex="-1">
-      <header class="page-heading"><div><h1 id="page-title">복원 스튜디오</h1><p id="page-intro">음원을 불러와 복원할 부분을 확인하고 원본과 비교하세요.</p></div>
-        <div class="heading-actions">
-          <button id="upload" class="button primary"><i data-icon="upload"></i>음원 불러오기</button>
-        </div>
-        <input id="file-input" type="file" accept=".mp3,.wav,.flac,.m4a" hidden>
-      </header>
-      <div id="notice" class="notice" role="alert" hidden><span></span><button aria-label="알림 닫기"><i data-icon="close"></i></button></div>
-      <section class="deck" aria-label="트랙 모니터">
+    <input id="file-input" type="file" accept=".mp3,.wav,.flac,.m4a" hidden>
+    <input id="batch-input" type="file" webkitdirectory multiple hidden>
+  </header>
+  <main id="main" tabindex="-1">
+    <h1 class="sr-only">AIsoundFix 스튜디오</h1>
+    <div id="notice" class="notice" role="alert" hidden><span></span><button aria-label="알림 닫기"><i data-icon="close"></i></button></div>
+
+    <section id="batch-panel" aria-labelledby="batch-title" hidden>
+      <div class="batch-heading">
+        <div><h2 id="batch-title">폴더 일괄 처리</h2><span id="batch-summary"></span></div>
+        <button id="batch-clear" type="button" class="button quiet" aria-label="폴더 일괄 처리 닫기">닫기</button>
+      </div>
+      <ol class="batch-steps">
+        <li><b aria-hidden="true">1</b><div><strong>샘플 곡 고르기</strong>
+          <div class="batch-controls"><select id="batch-sample" aria-label="설정용 샘플"></select><button id="batch-open-sample" type="button" class="button secondary">샘플 열기</button></div></div></li>
+        <li><b aria-hidden="true">2</b><div><strong>아래 ‘보정’에서 효과 맞추기</strong>
+          <p class="batch-help">샘플을 들으며 맞춘 설정이 폴더 안 모든 곡의 처음부터 끝까지 적용됩니다.</p></div></li>
+        <li><b aria-hidden="true">3</b><div><strong>형식을 고르고 저장</strong>
+          <div class="batch-controls batch-output-controls">
+            <select id="batch-format" aria-label="출력 형식"><option value="mp3">MP3 · 320 kbps</option><option value="wav">WAV · 24비트</option></select>
+            <select id="batch-destination" aria-label="저장 방식"><option value="directory">폴더에 자동 저장</option><option value="zip">ZIP 다운로드</option></select>
+            <button id="batch-run" type="button" class="button dark" disabled>폴더 전체에 적용</button>
+          </div></div></li>
+      </ol>
+      <div id="batch-progress-area" hidden>
+        <progress id="batch-progress" aria-label="일괄 처리 및 저장 진행률" max="1" value="0"></progress>
+        <span id="batch-progress-count"></span>
+      </div>
+      <p id="batch-status" role="status"></p>
+      <details id="batch-details" hidden>
+        <summary>파일별 결과</summary>
+        <ol id="batch-files"></ol>
+      </details>
+    </section>
+
+    <div class="deck-wrap">
+      <section class="deck" aria-label="플레이어">
         <div class="deck-art" aria-hidden="true"></div>
         <div class="deck-main">
           <div class="deck-top">
-            <div class="monitor-heading"><span class="monitor-label"><i data-icon="wave"></i> 트랙 모니터</span><span id="monitor-state" class="monitor-state" aria-hidden="true" hidden></span></div>
+            <div class="deck-title">
+              <h2 id="track-title">음원 불러오는 중…</h2>
+              <div class="track-meta"><span class="source-tag" id="source-tag">예제 트랙</span><span id="track-spec"></span><span id="monitor-state" class="monitor-state" hidden></span></div>
+            </div>
             <button id="match" type="button" class="match" aria-pressed="false" title="A/B 재생 음량 맞추기" disabled><i data-icon="check"></i><span>음량 맞춤</span></button>
           </div>
-          <h2 id="track-title">음원 불러오는 중…</h2>
-          <div class="track-meta"><span class="source-tag" id="source-tag">예제 트랙</span><span id="track-spec">음원 불러오는 중…</span></div>
           <div class="wave-block">
             <div class="wave-track"><canvas id="waveform" aria-hidden="true"></canvas><span id="repair-range" aria-hidden="true" hidden></span><input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="재생 위치" disabled></div>
             <div id="ruler" class="ruler" aria-hidden="true"></div>
-            <div class="region-controls" role="group" aria-label="보정 구간 선택">
-              <span>파형을 드래그하거나 시간을 입력하세요.</span>
-              <label>시작(초) <input id="region-start" type="number" min="0" step="0.01" disabled></label>
-              <label>끝(초) <input id="region-end" type="number" min="0" step="0.01" disabled></label>
-              <button id="region-select" type="button" disabled>구간 선택</button>
-              <button id="region-clear" type="button" disabled>전체 곡 선택</button>
-            </div>
+          </div>
+          <div class="region-controls" role="group" aria-label="구간 선택">
+            <span id="region-hint">파형을 드래그하면 그 구간만 반복해 듣고 보정할 수 있습니다.</span>
+            <span class="region-fields">
+              <label>시작 <input id="region-start" type="number" min="0" step="0.01" disabled></label>
+              <label>끝 <input id="region-end" type="number" min="0" step="0.01" disabled></label>
+              <span aria-hidden="true">초</span>
+              <button id="region-clear" type="button" disabled>구간 해제</button>
+            </span>
+            <span id="scope" class="scope" role="group" aria-label="보정 범위" hidden>
+              <span>보정 범위</span>
+              <button type="button" data-scope="all" aria-pressed="true">전체 곡</button>
+              <button type="button" data-scope="region" aria-pressed="false">이 구간만</button>
+            </span>
           </div>
         </div>
         <div class="transport">
-          <div class="transport-left"><button id="play" class="play" aria-label="재생" title="재생 · Space" disabled><i data-icon="play"></i></button><button id="loop" class="transport-icon" aria-label="구간 전체 반복" aria-pressed="false" title="반복 재생"><i data-icon="loop"></i></button><span class="time"><b id="elapsed">0:00</b><span>/</span><span id="total">0:00</span></span></div>
-          <div class="compare" role="group" aria-label="원본과 보정 비교" aria-describedby="compare-note">
-            <button data-mode="original" aria-pressed="true" disabled><kbd>A</kbd>원본</button>
-            <button data-mode="processed" aria-pressed="false" aria-describedby="compare-note" disabled><kbd>B</kbd>보정</button>
+          <div class="transport-left"><button id="play" class="play" aria-label="재생" title="재생 · Space" disabled><i data-icon="play"></i></button><button id="loop" class="transport-icon" aria-label="전체 반복 재생" aria-pressed="false" title="반복 재생"><i data-icon="loop"></i></button><span class="time"><b id="elapsed">0:00</b><span>/</span><span id="total">0:00</span></span></div>
+          <div class="compare-area">
+            <div class="compare" role="group" aria-label="원본과 보정 비교" aria-describedby="compare-note">
+              <button data-mode="original" aria-pressed="true" disabled><kbd>A</kbd>원본</button>
+              <button data-mode="processed" aria-pressed="false" disabled><kbd>B</kbd>보정</button>
+            </div>
+            <p id="compare-note" class="compare-note" role="status">음원을 열면 원본과 보정을 비교할 수 있습니다.</p>
           </div>
           <div class="volume"><button id="mute" class="transport-icon" aria-label="음소거" aria-pressed="false"><i data-icon="volume"></i></button><input id="volume" type="range" min="0" max="100" value="80" aria-label="모니터 볼륨"></div>
         </div>
-        <p id="compare-note" class="compare-note" role="status">음원을 불러오면 원본과 보정을 비교할 수 있습니다.</p>
       </section>
-      <section id="tone-panel" aria-labelledby="tone-title">
-        <div class="tone-heading"><h2 id="tone-title">음색 미리듣기</h2><span>효과를 눌러 듣고 A/B로 비교하세요.</span></div>
-        <div class="tone-grid">
-          <div class="tone-card">
-            <button id="tone-quant" class="tone-toggle" type="button" aria-pressed="false" disabled><i data-icon="wave" aria-hidden="true"></i>양자화</button>
-            <div class="tone-setting"><select id="tone-bits" aria-label="양자화 비트 깊이" disabled><option value="0">꺼짐</option><option value="8">8비트</option><option value="12">12비트</option><option value="16">16비트</option><option value="24">24비트</option></select><label><input id="tone-dither" type="checkbox" disabled> 디더</label></div>
-          </div>
-          <div class="tone-card">
-            <button id="tone-fullness" class="tone-toggle" type="button" aria-pressed="false" title="낮은 음역을 올려 베이스와 킥의 두께를 조절합니다." disabled><i data-icon="layers" aria-hidden="true"></i>풍성함</button>
-            <div class="tone-setting"><input id="tone-fullness-mix" type="range" min="0" max="100" value="0" aria-label="풍성함 강도" disabled><output for="tone-fullness-mix">0%</output></div>
-          </div>
-          <div class="tone-card">
-            <button id="tone-width" class="tone-toggle" type="button" aria-pressed="false" disabled><i data-icon="sliders" aria-hidden="true"></i>입체감</button>
-            <div class="tone-setting"><input id="tone-width-mix" type="range" min="0" max="100" value="0" aria-label="입체감 강도" disabled><output for="tone-width-mix">0%</output></div>
+    </div>
+
+    <div id="studio-view">
+      <section class="fx" id="fx-panel" aria-labelledby="fx-title">
+        <div class="section-heading">
+          <div class="heading-line"><h2 id="fx-title">보정</h2><span class="count" id="fx-count">꺼짐</span><span class="heading-note">켜는 즉시 <kbd>B</kbd>에 반영됩니다.</span></div>
+          <div class="rack-actions">
+            <button id="tone-preset" type="button" class="button recommend" title="24비트 양자화 + 선명도 36% + 치찰음 완화 35% + 입체감 73%를 곡 전체에 적용합니다." disabled><i data-icon="spark" aria-hidden="true"></i>추천 설정</button>
+            <button id="preset-open" type="button" class="button secondary small" aria-haspopup="dialog" aria-controls="presets"><i data-icon="book" aria-hidden="true"></i>내 설정</button>
+            <button id="reset" type="button" class="button quiet" disabled><i data-icon="reset"></i>모두 끄기</button>
           </div>
         </div>
-        <div id="tone-actions" class="trial-actions" hidden>
-          <p id="tone-status" role="status"></p>
-          <button type="button" id="tone-apply" class="button dark" disabled>출력에 적용</button>
-          <button type="button" id="tone-cancel" class="button quiet">취소</button>
+        <div id="repair-card" class="repair-card" data-state="idle">
+          <span class="repair-icon" aria-hidden="true"><i data-icon="wave"></i></span>
+          <div class="repair-text"><h3><span id="repair-name">자동 복원</span><span id="repair-badge" class="method-status"></span></h3><p id="diagnosis-detail" role="status">음원을 열면 자동으로 고칠 수 있는 문제를 찾습니다.</p></div>
+          <button id="recommend" type="button" class="button quiet" hidden><i data-icon="play"></i><span>변화가 큰 구간 듣기</span></button>
+          <button id="repair-toggle" type="button" class="switch" role="switch" aria-label="자동 복원" aria-checked="false" aria-describedby="diagnosis-detail" hidden></button>
         </div>
+        <div class="filters" id="fx-main">
+          <article class="filter" id="vocal-card" data-key="vocal" data-enabled="false">
+            <div class="filter-top"><span class="filter-type">보컬이 거칠거나 뭉개질 때</span><button id="vocal-toggle" type="button" class="switch" role="switch" aria-label="AI 보컬 보정" aria-checked="false"></button></div>
+            <h3>AI 보컬 보정</h3><p>보컬만 분리해 AI로 잡음을 줄이고 또렷하게 다시 만든 뒤 원래 반주와 합칩니다.</p>
+            <p class="filter-note">켜거나 끄기만 합니다 · 곡마다 처음 한 번은 1~3분 걸립니다.</p>
+          </article>
+        </div>
+        <details id="fx-lab-group" class="fx-group">
+          <summary><span>실험 효과</span><span class="count" id="lab-count">0개 켜짐</span><span class="heading-note">잔향 · 가상 저음 · 타격감 · 양자화</span></summary>
+          <div class="filters" id="fx-lab">
+            <article class="filter" id="quant-card" data-key="quant" data-enabled="false">
+              <div class="filter-top"><span class="filter-type">비트 깊이</span><button id="quant-toggle" type="button" class="switch" role="switch" aria-label="양자화" aria-checked="false"></button></div>
+              <h3>양자화</h3><p>비트 깊이를 낮춰 거친 디지털 질감을 만들거나 24비트 격자에 맞춥니다.</p>
+              <div class="quant-control"><select id="quant-bits" aria-label="양자화 비트 깊이"><option value="8">8비트</option><option value="12">12비트</option><option value="16">16비트</option><option value="24">24비트</option></select><label><input id="quant-dither" type="checkbox"> 디더</label></div>
+            </article>
+          </div>
+          <button type="button" class="research-link" data-open="research"><i data-icon="book"></i>효과의 원리와 청음 실험 보기</button>
+        </details>
       </section>
-      <section class="repair-panel" id="repair-panel" aria-labelledby="diagnosis-title">
-        <div class="repair-heading">
-          <h2 id="diagnosis-title"><i data-icon="wave" aria-hidden="true"></i>음원 복원</h2>
-          <a class="repair-manual" href="#rack-title">수동 필터 열기<i data-icon="chevron" aria-hidden="true"></i></a>
-        </div>
-        <p id="diagnosis-detail" role="status">음원을 불러오면 사용할 수 있는 복원을 표시합니다.</p>
-        <ul class="repair-methods" aria-label="복원 기능별 상태">
-          <li><div><h3>잘린 피크 복원</h3><span id="peaks-status" class="method-status">대기</span></div><p id="peaks-detail">무손실 음원에서 잘려 평평해진 파형의 꼭대기를 복원합니다.</p></li>
-          <li><div><h3>고역 복원</h3><span id="band-status" class="method-status">대기</span></div><p id="band-detail">고음이 급격히 줄어든 48 kbps MP3의 높은 음역을 보완합니다.</p></li>
-        </ul>
-        <div class="symptoms" role="group" aria-label="증상별 효과 미리듣기">
-          <button type="button" class="button quiet" data-trial="deess" disabled>ㅅ 소리가 튀어요 · 치찰음 완화 듣기</button>
-          <button type="button" class="button quiet" data-trial="clarity" disabled>소리가 먹먹해요 · 선명도 EQ 듣기</button>
-        </div>
-        <div id="trial-actions" class="trial-actions" hidden>
-          <p id="trial-status" role="status"></p>
-          <button type="button" id="trial-apply" class="button dark" disabled>출력에 적용</button>
-          <button type="button" id="trial-cancel" class="button quiet">미리듣기 닫기</button>
-        </div>
-        <div class="repair-actions">
-          <button type="button" id="region-apply" class="button quiet" hidden>선택 구간에 현재 설정 적용</button>
-          <label id="repair-control"><input id="repair-toggle" type="checkbox" aria-describedby="diagnosis-detail" disabled> 진단된 복원 적용</label>
-          <button class="button recommend" id="recommend" disabled><i data-icon="play"></i><span>복원 비교 듣기</span></button>
-        </div>
-      </section>
-      <div id="studio-view">
-        <section class="rack" id="restoration-rack" aria-labelledby="rack-title">
-          <div class="section-heading"><div class="heading-line"><h2 id="rack-title" tabindex="-1">수동 필터</h2><span class="count" id="filter-count">0 / 4 활성</span></div>
-            <div class="rack-actions"><button class="button quiet" id="reset"><i data-icon="reset"></i>복원 초기화</button></div></div>
-          <div class="filters" id="filters"></div>
-        </section>
-        <section class="rack lab-rack" id="lab-view" aria-labelledby="lab-title" hidden>
-          <div class="section-heading">
-            <div class="heading-line"><h2 id="lab-title">실험 필터</h2><span class="count" id="lab-count">0 / 3 활성</span></div>
-            <div class="rack-actions"><button class="button quiet" id="lab-reset"><i data-icon="reset"></i>효과 끄기</button><button class="button recommend" data-open="research"><i data-icon="book"></i>연구 노트</button></div>
-          </div>
-          <div class="filters lab-filters" id="lab-filters"></div>
-        </section>
-        <p id="mix-summary" class="mix-summary" hidden></p>
-        <section class="output" aria-labelledby="output-title">
-          <div class="output-name"><span class="output-icon"><i data-icon="export"></i></span><div><h2 id="output-title">마스터 출력</h2><p id="render-status" role="status" aria-live="polite">준비 중</p></div></div>
-          <dl class="meters"><div><dt>통합 음량</dt><dd id="lufs">—</dd></div><div><dt>트루피크</dt><dd id="peak">—</dd></div><div><dt>출력 포맷</dt><dd>WAV <small>24-bit</small></dd></div></dl>
+
+      <section class="output" id="export-bar" aria-labelledby="output-title">
+        <div class="output-name"><span class="output-icon"><i data-icon="export"></i></span><div><h2 id="output-title">저장</h2><p id="render-status" role="status" aria-live="polite">준비 중</p></div></div>
+        <label class="loudness" title="곡 전체의 음량을 목표값에 맞추고 트루피크를 −1 dBTP 아래로 제한합니다.">음량
+          <select id="loudness" disabled>
+            <option value="0">원본 그대로</option>
+            <option value="-14">−14 LUFS · 스트리밍</option>
+            <option value="-16">−16 LUFS · 여유 있게</option>
+            <option value="-11">−11 LUFS · 크게</option>
+            <option value="-9">−9 LUFS · 아주 크게</option>
+            <option value="-23">−23 LUFS · 방송</option>
+          </select></label>
+        <dl id="output-meters" class="meters"><div><dt>통합 음량</dt><dd id="lufs">—</dd></div><div><dt>트루피크</dt><dd id="peak">—</dd></div></dl>
+        <div class="export-actions">
           <button type="button" id="stem-vocal-export" class="button quiet" hidden disabled>보컬 WAV 저장</button>
-          <button id="export" class="button dark" disabled><i data-icon="download"></i><span>WAV 저장</span></button>
-        </section>
-      </div>
-      <section class="stems" id="stems-view" aria-labelledby="stems-title" hidden>
-        <form id="stem-pair-form" aria-labelledby="stem-pair-title">
-          <div class="section-heading"><h2 id="stem-pair-title">보컬·반주 WAV 불러오기</h2></div>
-          <p class="section-note">Suno에서 같은 시작점으로 내보낸 두 파일을 선택하세요. 스튜디오에서 보컬에만 효과를 적용하고 반주와 함께 A/B로 들어볼 수 있습니다.</p>
+          <button type="button" id="export" class="button dark" title="24비트 WAV 저장" disabled><i data-icon="download"></i><span>WAV 저장</span></button>
+          <button type="button" id="export-mp3" class="button secondary" title="320 kbps MP3 저장" disabled><i data-icon="download"></i><span>MP3 저장</span></button>
+        </div>
+      </section>
+    </div>
+
+    <section class="stems" id="stems-view" aria-labelledby="stems-title" hidden>
+      <div class="stem-columns">
+        <div class="panel">
+          <div class="section-heading"><div class="heading-line"><h2 id="stems-title">현재 곡에서 분리하기</h2></div></div>
+          <p id="stem-status" class="section-note" role="status">현재 트랙의 원본에서 보컬과 반주 WAV를 추출합니다.</p>
+          <button id="split" class="button dark"><i data-icon="layers"></i>스템 분리 시작</button>
+          <div class="stem-grid">
+            <article class="stem-card"><i data-icon="mic"></i><h3>보컬</h3><audio id="vocals-audio" controls preload="none" aria-label="보컬 미리듣기"></audio><a id="vocals-save" class="stem-save" hidden download="vocals.wav"><i data-icon="download"></i>보컬 WAV 저장</a></article>
+            <article class="stem-card"><i data-icon="music"></i><h3>반주</h3><audio id="instrumental-audio" controls preload="none" aria-label="반주 미리듣기"></audio><a id="instrumental-save" class="stem-save" hidden download="instrumental.wav"><i data-icon="download"></i>반주 WAV 저장</a></article>
+          </div>
+        </div>
+        <form id="stem-pair-form" class="panel" aria-labelledby="stem-pair-title">
+          <div class="section-heading"><h2 id="stem-pair-title">보컬·반주 WAV로 보컬만 보정하기</h2></div>
+          <p class="section-note">같은 시작점으로 내보낸 두 파일을 선택하세요. 스튜디오에서 보컬에만 효과를 적용하고 반주와 함께 A/B로 들어볼 수 있습니다.</p>
           <div class="stem-grid">
             <label class="stem-card" for="stem-pair-vocals"><span>보컬 WAV</span><input id="stem-pair-vocals" name="vocals" type="file" accept=".wav,audio/wav" required></label>
             <label class="stem-card" for="stem-pair-instrumental"><span>반주 WAV</span><input id="stem-pair-instrumental" name="instrumental" type="file" accept=".wav,audio/wav" required></label>
           </div>
           <div class="pair-actions"><button class="button primary" id="stem-pair-open" type="submit" disabled><i data-icon="upload"></i>보컬 보정 시작</button><p class="section-note" id="stem-pair-status" role="status">WAV 파일당 최대 100 MB</p></div>
         </form>
-        <div class="section-heading"><div class="heading-line"><h2 id="stems-title">보컬과 반주</h2></div><button id="split" class="button dark"><i data-icon="layers"></i>스템 분리 시작</button></div>
-        <p id="stem-status" class="section-note" role="status">현재 트랙의 원본에서 보컬과 반주 WAV를 추출합니다.</p>
-        <div class="stem-grid">
-          <article class="stem-card"><i data-icon="mic"></i><h3>보컬</h3><audio id="vocals-audio" controls preload="none" aria-label="보컬 미리듣기"></audio><a id="vocals-save" class="stem-save" hidden download="vocals.wav"><i data-icon="download"></i>보컬 WAV 저장</a></article>
-          <article class="stem-card"><i data-icon="music"></i><h3>반주</h3><audio id="instrumental-audio" controls preload="none" aria-label="반주 미리듣기"></audio><a id="instrumental-save" class="stem-save" hidden download="instrumental.wav"><i data-icon="download"></i>반주 WAV 저장</a></article>
-        </div>
-      </section>
-    </main>
-  </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="presets" aria-labelledby="presets-title" aria-describedby="presets-detail"><div class="dialog-body">
+    <div class="dialog-heading"><h2 id="presets-title">내 설정</h2><button type="button" data-close aria-label="내 설정 닫기"><i data-icon="close"></i></button></div>
+    <p id="presets-detail">지금 켜 둔 효과와 강도를 이 브라우저에 저장합니다. 불러온 설정은 현재 곡 전체에 적용됩니다.</p>
+    <p id="preset-state" role="status" hidden></p>
+    <form id="preset-form" class="preset-block">
+      <label for="preset-name">새 설정 이름</label>
+      <div class="preset-fields"><input id="preset-name" type="text" placeholder="보컬 선명하게" autocomplete="off" required><button id="preset-save" type="submit" class="button dark" disabled>현재 설정 저장</button></div>
+      <p id="preset-current" class="preset-summary"></p>
+    </form>
+    <div class="preset-block">
+      <label for="preset-list">저장한 설정</label>
+      <select id="preset-list" aria-describedby="preset-summary" disabled></select>
+      <p id="preset-summary" class="preset-summary"></p>
+      <div class="preset-actions">
+        <button id="preset-apply" type="button" class="button dark" disabled>전체 곡에 적용</button>
+        <button id="preset-update" type="button" class="button secondary" disabled>현재 설정으로 덮어쓰기</button>
+        <button id="preset-delete" type="button" class="history-danger" disabled>삭제</button>
+      </div>
+    </div>
+    <p id="preset-status" role="status" aria-live="polite"></p>
+  </div></dialog>
   <dialog id="history" aria-labelledby="history-title"><div class="dialog-body">
     <div class="dialog-heading"><h2 id="history-title">작업 히스토리</h2><button data-close aria-label="히스토리 닫기"><i data-icon="close"></i></button></div>
     <div class="history-toolbar"><p id="history-summary" role="status"></p><button id="history-clear" class="history-danger" disabled>전체 삭제</button></div>
@@ -169,7 +222,15 @@
     <button class="example" data-example="midnight"><span class="example-cover"></span><span><b>Midnight Circuit</b><small>오리지널 믹스 · 224 kbps · 0:24</small></span><i data-icon="play"></i></button>
     <button class="example" data-example="compressed"><span class="example-cover compressed"></span><span><b>Midnight Circuit · 48 kbps</b><small>압축 복원 테스트 · 0:24</small></span><i data-icon="play"></i></button>
   </div></dialog>
-<dialog id="guide" aria-labelledby="guide-title"><div class="dialog-body"><div class="dialog-heading"><h2 id="guide-title">스튜디오 사용 가이드</h2><button data-close aria-label="닫기"><i data-icon="close"></i></button></div><dl class="guide-list"><div><dt>트랙 불러오기</dt><dd>파일을 화면에 놓거나 ‘음원 불러오기’를 누르세요. WAV, FLAC, MP3, M4A를 최대 100 MB까지 지원합니다.</dd></div><div><dt>필터 조절하기</dt><dd>스위치로 필터를 켜고 슬라이더로 강도를 바꾸세요. 피크 복원은 짧게 잘린 피크가 확인된 무손실 음원에 자동 적용됩니다. ‘진단된 복원 적용’으로 끌 수 있습니다.</dd></div><div><dt>같은 구간 비교하기</dt><dd><kbd>Space</kbd>로 재생하고 <kbd>A</kbd>를 누르면 원본이, <kbd>B</kbd>를 누르면 보정본이 같은 위치에서 이어집니다. 파형을 드래그하거나 시작·끝 시간을 입력해 한 구간을 반복할 수 있습니다. 증상별 효과를 듣고 ‘이 구간에만 적용’을 선택하면 해당 부분이 출력에 반영됩니다. 자동 피크 복원은 ‘복원 비교 듣기’에서 변화가 가장 큰 부분을 반복합니다.</dd></div><div><dt>완성본 받기</dt><dd>‘마스터 출력’에서 저장할 효과를 확인하세요. 선택 구간을 보정해도 WAV에는 앞뒤가 이어지는 전체 곡이 담깁니다. 모니터 볼륨과 음량 맞춤은 미리듣기에 사용됩니다.</dd></div></dl></div></dialog>
+  <dialog id="guide" aria-labelledby="guide-title"><div class="dialog-body"><div class="dialog-heading"><h2 id="guide-title">사용 가이드</h2><button data-close aria-label="닫기"><i data-icon="close"></i></button></div>
+    <dl class="guide-list">
+      <div><dt>1 · 음원 열기</dt><dd>파일을 화면에 놓거나 ‘음원 열기’를 누르세요. WAV, FLAC, MP3, M4A를 최대 100 MB까지 지원합니다.</dd></div>
+      <div><dt>2 · 듣고 비교하기</dt><dd><kbd>Space</kbd>로 재생하고 <kbd>A</kbd>(원본)와 <kbd>B</kbd>(보정)를 눌러 같은 위치에서 비교하세요. 파형을 드래그하면 그 구간만 반복합니다.</dd></div>
+      <div><dt>3 · 보정하기</dt><dd>‘보정’에서 필요한 효과의 스위치를 켜고 강도를 맞추세요. 켜는 즉시 B에 반영됩니다. 구간을 선택한 뒤 ‘이 구간만’을 고르면 그 부분에만 적용됩니다. 자주 쓰는 조합은 ‘내 설정’에 저장하세요.</dd></div>
+      <div><dt>4 · 저장하기</dt><dd>‘음량’에서 목표 음량을 고르면 곡 전체를 그 크기에 맞춥니다(스트리밍용은 −14 LUFS). 화면 아래 ‘저장’에서 24비트 WAV 또는 320 kbps MP3로 받으세요. 구간만 보정해도 앞뒤가 이어진 전체 곡이 저장됩니다. 저장한 버전은 ‘히스토리’에서 다시 열 수 있습니다.</dd></div>
+      <div><dt>폴더 일괄 처리</dt><dd>‘폴더 일괄 처리’로 폴더를 고르고 샘플 한 곡에서 효과를 맞춘 뒤 ‘폴더 전체에 적용’을 누르세요. 폴더 저장을 지원하지 않는 브라우저에서는 ZIP으로 받습니다.</dd></div>
+    </dl>
+  </div></dialog>
   <dialog id="research" aria-labelledby="research-title">
     <div class="dialog-body">
       <div class="dialog-heading"><h2 id="research-title">필터 연구 노트</h2><button data-close aria-label="닫기"><i data-icon="close"></i></button></div>

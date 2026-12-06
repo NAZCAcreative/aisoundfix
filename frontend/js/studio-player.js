@@ -75,7 +75,8 @@ export class StudioPlayer {
   get canCompare() {
     if (this.audition) return true;
     const matched=this.levelMatch && this.levelsMeasured;
-    return !!this.processed && (this.signalChanged || (!matched && this.ceilingGain<.999));
+    // A plain gain is audible only while A and B are not level-matched.
+    return !!this.processed && (this.signalChanged || (!matched && Math.abs(this.ceilingGain-1)>.001));
   }
 
   position() {

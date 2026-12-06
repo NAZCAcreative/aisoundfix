@@ -124,6 +124,7 @@ export function filterGraph(canvas, key, amount, enabled, color) {
       const x = i/w;
       let y = .55;
       if (key === 'clarity') y += (.08+.18*strength)*bump(x,.29,.14) - (.12+.39*strength)*bump(x,.71,.15);
+      if (key === 'fullness') y -= (.1+.3*strength)*bump(x,.14,.2);
       if (key === 'deess') {
         const peaks = .46*bump(x,.52,.027) + .32*bump(x,.61,.025) + .24*bump(x,.73,.032);
         y = .7 - .05*Math.sin(x*74) - peaks*(1-strength*.55) - .18*bump(x,.3,.14);
