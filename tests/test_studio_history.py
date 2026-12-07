@@ -191,9 +191,15 @@ class HistoryTests(unittest.TestCase):
             first = self.client.get(url).raise_for_status().json()
             self.assertEqual((first["name"], first["example"]), ("테스트 곡", "library"))
             self.assertEqual(self.client.get(url).json()["id"], first["id"])
+        other = self.root / "다른 곡.wav"
+        other.write_bytes(self.wav)
+        with patch.object(studio, "sample_songs", return_value=[music, other]):
+            names = {self.client.get(url).raise_for_status().json()["name"] for _ in range(40)}
+            self.assertEqual(names, {"테스트 곡", "다른 곡"})
         with patch.object(studio, "sample_songs", return_value=[]):
-            self.assertEqual(self.client.get(url).raise_for_status().json()["id"],
-                             self.client.get(self.base + "/examples/clipped").json()["id"])
+            built_in = {self.client.get(self.base + "/examples/" + key).json()["id"]
+                        for key in ("midnight", "compressed", "clipped")}
+            self.assertIn(self.client.get(url).raise_for_status().json()["id"], built_in)
 
     def test_quantized_saved_render_and_legacy_recipe_identity(self):
         key = self.upload()

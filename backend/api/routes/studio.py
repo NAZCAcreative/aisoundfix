@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import shutil
@@ -209,11 +210,12 @@ def sample_song_audio(filename: str):
 def example(key: Literal["midnight", "compressed", "clipped", "library"], request: Request, response: Response):
     songs = sample_songs() if key == "library" else []
     if songs:
-        source = songs[0]
+        # A different song from data/sound each time the studio opens.
+        source = random.choice(songs)
         filename, title = "data/sound/" + source.name, source.stem
     else:
         if key == "library":
-            key = "clipped"
+            key = random.choice(sorted(EXAMPLES))
         filename, title = EXAMPLES[key]
         source = BASE_DIR / "frontend" / filename
     if not source.is_file():
